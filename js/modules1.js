@@ -355,7 +355,8 @@
       const qi = it.info.qualityInfo;
       let dq = null;
       if (qi && qi.luma) { dq = FX.doubleQuant(gray, w, hh, qi.luma.natural, 0, 0); }
-      it.d.compression = { bl, bm, dq, native: n };
+      const rsm = FX.resamplingAnalysis(gray, w, hh);
+      it.d.compression = { bl, bm, dq, rsm, native: n };
       const f = [];
       const gridStrength = Math.min(bl.strengthX, bl.strengthY);
       const jpegHistory = gridStrength > 1.12;
@@ -371,7 +372,8 @@
         }
       }
       if (bm && bm.valid >= 12 && bm.mismatchFrac > 0.2 && (jpegHistory || it.info.format === 'JPEG')) f.push({ sev: 2, text: `${bm.mismatched.length} of ${bm.valid} grid-bearing tiles (${(bm.mismatchFrac * 100).toFixed(0)}%) have a different JPEG grid phase – content from another image may have been pasted in.` });
-      return finish(f, jpegHistory || it.info.format === 'JPEG' ? 'JPEG structure is consistent.' : 'No JPEG compression history detected (lossless or never JPEG-compressed).', { quality: qi && qi.luma && qi.luma.quality, gridStrength, offset: [bl.offsetX, bl.offsetY], doubleQuantScore: dq && dq.score, tableHash: qi && qi.hash });
+      if (rsm.score > 15) f.push({ sev: 1, text: `Periodic interpolation pattern found (strength ${rsm.score.toFixed(0)}, period ≈ ${(1 / rsm.freq).toFixed(2)} px): the image or a region was resized/up-scaled by a non-integer factor.` });
+      return finish(f, jpegHistory || it.info.format === 'JPEG' ? 'JPEG structure is consistent.' : 'No JPEG compression history detected (lossless or never JPEG-compressed).', { quality: qi && qi.luma && qi.luma.quality, gridStrength, offset: [bl.offsetX, bl.offsetY], doubleQuantScore: dq && dq.score, resamplingScore: rsm.score, tableHash: qi && qi.hash });
     },
     render(it, root) {
       const d = it.d.compression, qi = it.info.qualityInfo, nodes = [];
@@ -408,6 +410,7 @@
         nodes.push(U.card('Double-quantisation test', [d.dq.usable ? U.kv([['Periodicity score', d.dq.score.toFixed(3)], ['Reference', 'single compression ≈ 0.30–0.45 · double with finer second pass ≈ 0.85+'], ['Blocks sampled', d.dq.blocks]]) : h('p', { class: 'muted' }, 'Too few usable coefficients.'), best ? c : null,
           h('p', { class: 'note' }, 'Experimental. It detects double compression when the last pass was at equal or higher quality than the first; images last saved at a lower quality than before cannot be flagged this way.')]));
       }
+      nodes.push(U.card('Resampling test', [U.kv([['Interpolation periodicity', d.rsm.score.toFixed(1) + (d.rsm.score > 15 ? ' – resampled' : ' – none')], ['Strongest period', (1 / d.rsm.freq).toFixed(2) + ' px'], ['Reference', 'untouched images ≈ 3–7; up-scaled by 1.5× ≈ 200']]), h('p', { class: 'note' }, 'Interpolation leaves periodic correlations in the second derivative. Detects non-integer up-scaling; down-scaling, rotation and exact 2× are not reliably detected.')]));
       nodes.push(ghostCard(it));
       root.append(h('div', { class: 'grid' }, nodes));
     },

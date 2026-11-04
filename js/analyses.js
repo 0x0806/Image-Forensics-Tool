@@ -308,6 +308,43 @@
     return { score, perCoef: per, usable: rs.length > 0, blocks: used };
   };
 
+
+  /* ============ Resampling (interpolation periodicity) ============ */
+  function periodicPeak(sig) {
+    const n0 = sig.length;
+    let N = 1; while (N < n0) N <<= 1;
+    const re = new Float64Array(N), im = new Float64Array(N);
+    // detrend (moving average of 9) and window
+    for (let i = 0; i < n0; i++) {
+      let a = 0, c = 0; for (let k = -4; k <= 4; k++) { const j = i + k; if (j >= 0 && j < n0) { a += sig[j]; c++; } }
+      re[i] = (sig[i] - a / c) * (0.5 - 0.5 * Math.cos((2 * Math.PI * (i + 0.5)) / n0));
+    }
+    FX.fft1d(re, im);
+    const mag = [];
+    for (let k = 1; k < N / 2; k++) mag.push(Math.hypot(re[k], im[k]));
+    const med = FX.median(mag) || 1e-9;
+    let best = 0, bf = 0;
+    for (let k = 1; k < N / 2; k++) {
+      const f = k / N;
+      if (f < 0.02) continue;
+      const nearJpeg = f < 0.47 && Math.abs(f * 8 - Math.round(f * 8)) < 0.12; // 1/8..3/8 JPEG grid harmonics (0.5 is kept: it reveals 2x upsampling)
+      if (nearJpeg) continue;
+      const v = mag[k - 1] / med;
+      if (v > best) { best = v; bf = f; }
+    }
+    return { score: best, freq: bf };
+  }
+  FX.resamplingAnalysis = function (gray, w, h) {
+    const col = new Float64Array(w - 2), row = new Float64Array(h - 2);
+    for (let y = 1; y < h - 1; y++) for (let x = 1; x < w - 1; x++) {
+      const i = y * w + x;
+      col[x - 1] += Math.abs(gray[i - 1] - 2 * gray[i] + gray[i + 1]);
+      row[y - 1] += Math.abs(gray[i - w] - 2 * gray[i] + gray[i + w]);
+    }
+    const a = periodicPeak(col), b = periodicPeak(row), best = a.score > b.score ? a : b;
+    return { score: best.score, freq: best.freq, horizontal: a, vertical: b };
+  };
+
   /* ============ Noise ============ */
   const IMM = [1, -2, 1, -2, 4, -2, 1, -2, 1];
   FX.immerkaerPlane = function (gray, w, h) {

@@ -13,7 +13,7 @@ Each test returns a severity (Clean, Low, Medium, High), the evidence behind it 
 | Area | Tests |
 |---|---|
 | **File & metadata** | Real format detection (magic bytes vs. extension/MIME), full EXIF/TIFF parser with GPS, XMP, ICC, JPEG/PNG/GIF/WebP structure, PNG CRC checks, data appended after the end marker (with payload type sniffing), EXIF thumbnail vs. image mismatch, date and dimension consistency, editing-software and AI/C2PA provenance traces, MD5 and SHA-256 |
-| **Compression** | JPEG quality from the real quantisation tables (IJG fit), table fingerprint, 8×8 grid phase (detects crops/shifts and past JPEG history in PNGs), regional grid-mismatch map, double-quantisation test, JPEG ghosts |
+| **Compression** | JPEG quality from the real quantisation tables (IJG fit), table fingerprint, 8×8 grid phase (detects crops/shifts and past JPEG history in PNGs), regional grid-mismatch map, double-quantisation test, resampling (interpolation) detection, JPEG ghosts |
 | **Pixels** | Histograms with moments, clipping and comb detection; Error Level Analysis with texture-normalised outlier tiles; local noise map (Immerkaer); PRNU camera fingerprint built from reference photos and correlated with the image |
 | **Steganography** | Chi-square pairs-of-values test with real p-values (progressive), RS analysis payload estimate, LSB payload extraction with signature detection, bit-plane explorer |
 | **Manipulation** | DCT block-matching copy-move detector with shift-vector voting; combined splicing map that fuses noise, ELA, JPEG grid, focus and illumination cues; illumination-direction and edge/focus consistency |
@@ -22,6 +22,10 @@ Each test returns a severity (Clean, Low, Medium, High), the evidence behind it 
 | **Comparison** | aHash, dHash and DCT pHash, SSIM/PSNR with wipe and difference views, near-duplicate matrix across a batch, links to reverse-image-search engines |
 | **Tools** | Forensic viewer (channel isolation, levels, equalise, sharpen, high-pass, noise amplifier, gradients, 8× loupe), lightbox with pan/zoom, light/dark theme, keyboard navigation |
 | **Output** | JSON, self-contained HTML report with embedded visualisations, PDF via the print dialog, batch CSV; case ID, examiner and notes fields |
+
+## Offline use
+
+When served over HTTPS (e.g. GitHub Pages) the app registers a service worker and can be installed and used offline.
 
 ## Using it
 
@@ -35,6 +39,7 @@ Each test returns a severity (Clean, Low, Medium, High), the evidence behind it 
 - Forensic cues are circumstantial. Re-saving, resizing, screenshots and platform processing can create or erase any of them. Combine independent tests and context.
 - Copy-move finds translated copies only (no rotation or scaling).
 - Steganography tests target spatial-domain LSB embedding, not DCT-domain schemes inside JPEG.
+- Resampling detection finds non-integer up-scaling (e.g. 1.5×); down-scaling, rotation and exact 2× are not reliably detected.
 - Double-JPEG detection works when the last save was at equal or higher quality than the first.
 - AI-image cues from pixels are hints. Only explicit metadata (C2PA, generator parameters) is strong evidence.
 - Images larger than the configured region (default 2560 px) are analysed on a native-resolution central crop so JPEG grids and noise stay intact.

@@ -3,7 +3,7 @@
   'use strict';
   const FX = g.FX, U = FX.ui, h = FX.h, S = FX.S;
   const $ = (id) => document.getElementById(id);
-  const VERSION = '2.0.0';
+  const VERSION = '2.1.0';
   let idSeq = 1;
   S.tab = 'overview';
 
@@ -63,7 +63,7 @@
     if (!files.length) return;
     if (files.length > 200) { U.toast('Only the first 200 files were added', 'err'); files.length = 200; }
     document.body.classList.add('has-items');
-    const added = [];
+    const added = []; let picked = false;
     for (let i = 0; i < files.length; i++) {
       const it = { id: idSeq++, file: files[i], res: {}, d: {}, cache: {}, busy: {}, status: 'loading', hashes: {}, meta: { caseId: '', examiner: '', notes: '' } };
       S.items.push(it); added.push(it);
@@ -71,12 +71,12 @@
     renderQueue();
     for (let i = 0; i < added.length; i++) {
       progress(i / added.length, `Reading ${added[i].file.name}…`);
-      await loadItem(added[i], added.length === 1 || (!S.cur && i === 0));
+      await loadItem(added[i], !picked);
       renderQueue();
-      if (!S.cur && added[i].status === 'ready') await selectItem(added[i]);
+      if (!picked && added[i].status === 'ready') { picked = true; await selectItem(added[i]); }
+      else if (added[i].status === 'error') U.toast(`${added[i].file.name}: ${added[i].error}`, 'err');
     }
     progress(null);
-    if (!S.cur) { const ok = S.items.find((x) => x.status === 'ready'); if (ok) selectItem(ok); }
     renderTabs(); renderPanel();
   }
   async function decode(it) {
@@ -107,7 +107,10 @@
     } catch (e) {
       console.error(e);
       it.status = 'error';
-      it.error = /decode|source image|InvalidState/i.test(e.message) ? `The browser cannot decode this file (${it.info ? it.info.format : 'unknown format'}). HEIC/TIFF are only supported by some browsers.` : e.message;
+      const fmt = it.info ? it.info.format : 'UNKNOWN';
+      it.error = /decode|source image|InvalidState/i.test(e.message)
+        ? (fmt === 'UNKNOWN' ? 'This file is not a recognised image (no valid image signature).' : /JPEG|PNG|GIF|WEBP|BMP/.test(fmt) ? `This ${fmt} is damaged or truncated and cannot be decoded.` + (it.info && it.info.warnings.length ? ' Parser: ' + it.info.warnings[0] : '') : `Your browser cannot decode ${fmt} files (support varies: HEIC mostly Safari, TIFF mostly Safari).`)
+        : e.message;
       if (it.info) it.hashes = it.hashes || {};
     }
   }
@@ -491,4 +494,5 @@ ${exifRows ? `<h2>EXIF metadata</h2><table>${exifRows}</table>` : ''}
     FX.addFiles = addFiles; FX.selectItem = selectItem; FX.switchTab = switchTab;
   }
   document.addEventListener('DOMContentLoaded', wire);
+  if ('serviceWorker' in navigator && /^https?:$/.test(location.protocol)) window.addEventListener('load', () => navigator.serviceWorker.register('sw.js').catch(() => { /* offline mode unavailable */ }));
 })(typeof window !== 'undefined' ? window : globalThis);
