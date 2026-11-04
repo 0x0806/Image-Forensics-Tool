@@ -1,287 +1,117 @@
 <!DOCTYPE html>
 <html lang="en">
 <head>
-    <meta charset="UTF-8">
-    <meta name="viewport" content="width=device-width, initial-scale=1.0">
-    <title>Advanced Image Forensics Tool</title>
-    <link href="style.css" rel="stylesheet" type="text/css" />
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="color-scheme" content="dark light">
+  <meta name="description" content="Browser-based image forensics suite: EXIF/XMP, ELA, steganography, JPEG history, noise/PRNU, copy-move, splicing, frequency analysis, sun position and more. Runs 100% locally.">
+  <title>Image Forensics Tool</title>
+  <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 64 64'%3E%3Ccircle cx='27' cy='27' r='17' fill='none' stroke='%2338bdf8' stroke-width='6'/%3E%3Cpath d='M40 40l16 16' stroke='%2338bdf8' stroke-width='7' stroke-linecap='round'/%3E%3C/svg%3E">
+  <link rel="stylesheet" href="style.css">
 </head>
 <body>
-    <div class="container">
-        <header>
-            <h1>🔍 Advanced Image Forensics Tool</h1>
-            <p>Professional-grade image analysis and forensics suite</p>
-        </header>
+  <a class="skip" href="#panel">Skip to analysis</a>
 
-        <div class="upload-section">
-            <div class="upload-box" id="uploadBox">
-                <input type="file" id="imageInput" accept="image/*" multiple>
-                <div class="upload-content">
-                    <div class="upload-icon">📁</div>
-                    <p>Drop images here or click to select</p>
-                    <span class="file-types">Supports: JPG, PNG, GIF, WebP, TIFF, BMP</span>
-                </div>
-            </div>
-        </div>
-
-        <div class="main-content" id="mainContent" style="display: none;">
-            <div class="image-preview">
-                <img id="previewImage" alt="Selected image">
-                <div class="image-info">
-                    <h3 id="imageName"></h3>
-                    <div class="basic-info" id="basicInfo"></div>
-                </div>
-            </div>
-
-            <div class="analysis-tabs">
-                <div class="tab-buttons">
-                    <button class="tab-btn active" data-tab="metadata">📊 Metadata</button>
-                    <button class="tab-btn" data-tab="histogram">📈 Histogram</button>
-                    <button class="tab-btn" data-tab="ela">⚡ Error Level</button>
-                    <button class="tab-btn" data-tab="steganography">🔐 Steganography</button>
-                    <button class="tab-btn" data-tab="compression">🗜️ Compression</button>
-                    <button class="tab-btn" data-tab="similarity">🔄 Similarity</button>
-                    <button class="tab-btn" data-tab="deepfake">🤖 Deepfake</button>
-                    <button class="tab-btn" data-tab="splice">✂️ Splice Detection</button>
-                    <button class="tab-btn" data-tab="copy-move">📋 Copy-Move</button>
-                    <button class="tab-btn" data-tab="geolocation">🌍 Geolocation</button>
-                    <button class="tab-btn" data-tab="noise">📊 Noise Analysis</button>
-                </div>
-
-                <div class="tab-content">
-                    <div class="tab-panel active" id="metadata">
-                        <h3>EXIF Metadata Analysis</h3>
-                        <div class="metadata-grid" id="metadataGrid"></div>
-                        <div class="metadata-warnings" id="metadataWarnings"></div>
-                    </div>
-
-                    <div class="tab-panel" id="histogram">
-                        <h3>Color Histogram Analysis</h3>
-                        <div class="histogram-controls">
-                            <label>
-                                <input type="checkbox" id="showRed" checked> Red Channel
-                            </label>
-                            <label>
-                                <input type="checkbox" id="showGreen" checked> Green Channel
-                            </label>
-                            <label>
-                                <input type="checkbox" id="showBlue" checked> Blue Channel
-                            </label>
-                            <label>
-                                <input type="checkbox" id="showLuminance"> Luminance
-                            </label>
-                        </div>
-                        <canvas id="histogramCanvas" width="600" height="300"></canvas>
-                        <div class="histogram-stats" id="histogramStats"></div>
-                    </div>
-
-                    <div class="tab-panel" id="ela">
-                        <h3>Error Level Analysis (ELA)</h3>
-                        <div class="ela-controls">
-                            <label>
-                                Quality Level: <input type="range" id="elaQuality" min="1" max="100" value="85">
-                                <span id="elaQualityValue">85</span>
-                            </label>
-                            <button id="generateELA">Generate ELA</button>
-                        </div>
-                        <div class="ela-result">
-                            <div class="ela-images">
-                                <div class="ela-image-container">
-                                    <h4>Original</h4>
-                                    <canvas id="originalCanvas"></canvas>
-                                </div>
-                                <div class="ela-image-container">
-                                    <h4>ELA Result</h4>
-                                    <canvas id="elaCanvas"></canvas>
-                                </div>
-                            </div>
-                            <div class="ela-analysis" id="elaAnalysis"></div>
-                        </div>
-                    </div>
-
-                    <div class="tab-panel" id="steganography">
-                        <h3>Steganography Detection</h3>
-                        <div class="stego-analysis">
-                            <div class="stego-test">
-                                <h4>LSB Analysis</h4>
-                                <button id="lsbAnalysis">Analyze LSB Patterns</button>
-                                <div id="lsbResults"></div>
-                            </div>
-                            <div class="stego-test">
-                                <h4>Chi-Square Test</h4>
-                                <button id="chiSquareTest">Run Chi-Square Test</button>
-                                <div id="chiSquareResults"></div>
-                            </div>
-                            <div class="stego-test">
-                                <h4>Bit Plane Analysis</h4>
-                                <div class="bit-planes" id="bitPlanes"></div>
-                            </div>
-                        </div>
-                    </div>
-
-                    <div class="tab-panel" id="compression">
-                        <h3>Compression Analysis</h3>
-                        <div class="compression-analysis">
-                            <div class="quality-estimation">
-                                <h4>JPEG Quality Estimation</h4>
-                                <div id="qualityResults"></div>
-                            </div>
-                            <div class="block-analysis">
-                                <h4>DCT Block Grid Detection</h4>
-                                <canvas id="blockGridCanvas"></canvas>
-                                <div id="blockGridResults"></div>
-                            </div>
-                            <div class="double-compression">
-                                <h4>Double Compression Detection</h4>
-                                <div id="doubleCompressionResults"></div>
-                            </div>
-                        </div>
-                    </div>
-
-                    <div class="tab-panel" id="similarity">
-                        <h3>Reverse Image Search & Similarity</h3>
-                        <div class="similarity-tools">
-                            <div class="hash-analysis">
-                                <h4>Perceptual Hashes</h4>
-                                <div id="hashResults"></div>
-                            </div>
-                            <div class="compare-images">
-                                <h4>Compare with Another Image</h4>
-                                <input type="file" id="compareImage" accept="image/*">
-                                <div id="comparisonResults"></div>
-                            </div>
-                        </div>
-                    </div>
-
-                     <div class="tab-panel" id="deepfake">
-                        <h3>Deepfake Detection</h3>
-                        <div class="deepfake-analysis">
-                            <div class="ai-detection">
-                                <h4>AI Generation Analysis</h4>
-                                <p>Advanced algorithms to detect AI-generated faces and manipulations.</p>
-                                <button id="analyzeAI">Analyze for AI Generation</button>
-                                <div id="aiResults"></div>
-                            </div>
-                            <div class="gan-detection">
-                                <h4>GAN Artifact Detection</h4>
-                                <canvas id="ganCanvas"></canvas>
-                                <div id="ganResults"></div>
-                            </div>
-                            <div class="frequency-analysis">
-                                <h4>Frequency Domain Analysis</h4>
-                                <canvas id="fftCanvas"></canvas>
-                                <div id="fftResults"></div>
-                            </div>
-                        </div>
-                    </div>
-
-                    <div class="tab-panel" id="splice">
-                        <h3>Image Splice Detection</h3>
-                        <div class="splice-analysis">
-                            <div class="illumination-check">
-                                <h4>Illumination Analysis</h4>
-                                <button id="checkIllumination">Check Illumination Consistency</button>
-                                <canvas id="illuminationCanvas"></canvas>
-                                <div id="illuminationResults"></div>
-                            </div>
-                            <div class="edge-analysis">
-                                <h4>Edge Analysis</h4>
-                                <button id="edgeAnalysis">Analyze Edge Patterns</button>
-                                <canvas id="edgeCanvas"></canvas>
-                                <div id="edgeResults"></div>
-                            </div>
-                        </div>
-                    </div>
-
-                    <div class="tab-panel" id="copy-move">
-                        <h3>Copy-Move Forgery Detection</h3>
-                        <div class="copy-move-analysis">
-                            <div class="keypoint-matching">
-                                <h4>Keypoint Matching</h4>
-                                <button id="detectCopyMove">Detect Copy-Move Forgery</button>
-                                <canvas id="copyMoveCanvas"></canvas>
-                                <div id="copyMoveResults"></div>
-                            </div>
-                            <div class="block-matching">
-                                <h4>Block-based Matching</h4>
-                                <div class="advanced-controls">
-                                    <label>Block Size: 
-                                        <input type="range" id="blockSize" min="4" max="32" value="8">
-                                        <span id="blockSizeValue">8</span>
-                                    </label>
-                                </div>
-                                <button id="blockMatching">Perform Block Matching</button>
-                                <div id="blockResults"></div>
-                            </div>
-                        </div>
-                    </div>
-
-                    <div class="tab-panel" id="geolocation">
-                        <h3>Geolocation Analysis</h3>
-                        <div class="geo-analysis">
-                            <div class="shadow-analysis">
-                                <h4>Shadow Vector Analysis</h4>
-                                <button id="analyzeShadows">Analyze Shadow Directions</button>
-                                <canvas id="shadowCanvas"></canvas>
-                                <div id="shadowResults"></div>
-                            </div>
-                            <div class="weather-check">
-                                <h4>Weather Consistency</h4>
-                                <div class="weather-inputs">
-                                    <input type="date" id="claimedDate" placeholder="Claimed Date">
-                                    <input type="text" id="claimedLocation" placeholder="Claimed Location">
-                                </div>
-                                <button id="checkWeather">Verify Weather Data</button>
-                                <div id="weatherResults"></div>
-                            </div>
-                            <div class="landmark-detection">
-                                <h4>Landmark Recognition</h4>
-                                <button id="detectLandmarks">Detect Landmarks</button>
-                                <div id="landmarkResults"></div>
-                            </div>
-                        </div>
-                    </div>
-
-                     <div class="tab-panel" id="noise">
-                        <h3>Noise Analysis</h3>
-                        <div class="noise-analysis">
-                            <div class="sensor-noise">
-                                <h4>Sensor Noise Pattern</h4>
-                                <button id="analyzeSensorNoise">Analyze Sensor Noise</button>
-                                <canvas id="noiseCanvas"></canvas>
-                                <div id="noiseResults"></div>
-                            </div>
-                            <div class="prnu-analysis">
-                                <h4>PRNU (Photo Response Non-uniformity)</h4>
-                                <button id="prnuAnalysis">Extract Camera Fingerprint</button>
-                                <div id="prnuResults"></div>
-                            </div>
-                        </div>
-                    </div>
-                </div>
-            </div>
-
-            <div class="export-section">
-                <h3>Export Analysis Report</h3>
-                <div class="export-buttons">
-                    <button id="exportJSON">Export as JSON</button>
-                    <button id="exportHTML">Export as HTML Report</button>
-                    <button id="exportPDF">Export as PDF</button>
-                </div>
-            </div>
-        </div>
-
-        <div class="batch-analysis" id="batchAnalysis" style="display: none;">
-            <h3>Batch Analysis Results</h3>
-            <div class="batch-results" id="batchResults"></div>
-        </div>
+  <header class="topbar">
+    <div class="brand">
+      <svg viewBox="0 0 64 64" width="28" height="28" aria-hidden="true"><circle cx="27" cy="27" r="17" fill="none" stroke="currentColor" stroke-width="6"/><path d="M40 40l16 16" stroke="currentColor" stroke-width="7" stroke-linecap="round"/></svg>
+      <div><h1>Image Forensics</h1><span class="tag">Runs in your browser. Nothing is uploaded.</span></div>
     </div>
+    <div class="top-actions">
+      <button type="button" class="btn primary" data-action="open">Open images</button>
+      <button type="button" class="btn ghost icon" id="btnTheme" title="Toggle light / dark theme" aria-label="Toggle theme"><svg viewBox="0 0 20 20" width="18" height="18" aria-hidden="true"><circle cx="10" cy="10" r="7" fill="none" stroke="currentColor" stroke-width="2"/><path d="M10 3a7 7 0 0 1 0 14z" fill="currentColor"/></svg></button>
+      <button type="button" class="btn ghost icon" id="btnSettings" title="Settings" aria-label="Settings"><svg viewBox="0 0 20 20" width="18" height="18" aria-hidden="true"><path d="M3 6h14M3 14h14" stroke="currentColor" stroke-width="2" stroke-linecap="round"/><circle cx="7" cy="6" r="2.3" fill="var(--surface)" stroke="currentColor" stroke-width="2"/><circle cx="13" cy="14" r="2.3" fill="var(--surface)" stroke="currentColor" stroke-width="2"/></svg></button>
+      <button type="button" class="btn ghost icon" id="btnHelp" title="Help &amp; shortcuts (?)" aria-label="Help">?</button>
+    </div>
+  </header>
+  <div id="progress" role="progressbar" aria-label="Analysis progress"><div></div></div>
+  <div id="status" class="status" aria-live="polite"></div>
 
-    <footer>
-        <p>Advanced Image Forensics Tool - Built for professionals and researchers</p>
-        <p>Developed by 0x0806</p>
-    </footer>
+  <main class="app">
+    <div class="main">
+      <section id="drop" class="hero" tabindex="0" role="button" aria-label="Choose images to analyse" data-action="open">
+        <div class="tray" aria-hidden="true"><span class="tray-title">Specimen tray</span><span class="tray-hint">Drop files here</span></div>
+        <div class="hero-copy">
+          <h2>Open an image to inspect its history</h2>
+          <p>Drag files onto this page, click to browse, or paste from the clipboard (<kbd>Ctrl</kbd>+<kbd>V</kbd>). Select several to compare them as a batch. Everything is analysed in your browser.</p>
+          <span class="btn primary big">Choose images</span>
+          <p class="fine">JPEG, PNG, WebP, GIF and BMP everywhere; TIFF, AVIF and HEIC where your browser can decode them.</p>
+          <ul class="feature-list" aria-label="Included analyses">
+            <li>EXIF, XMP and ICC metadata</li><li>Hidden and appended data</li><li>Error level analysis</li><li>LSB, RS and chi-square steganography tests</li>
+            <li>JPEG quality, grid and ghosts</li><li>Double-compression test</li><li>Noise map and PRNU fingerprint</li><li>Copy-move and splicing maps</li>
+            <li>FFT spectrum and AI-generation cues</li><li>Sun position and shadows</li><li>Perceptual-hash comparison</li><li>HTML and PDF reports</li>
+          </ul>
+        </div>
+      </section>
 
-    <script src="script.js"></script>
+      <section id="stripWrap" class="strip-wrap" aria-label="Loaded images">
+        <ul id="queue" class="strip"></ul>
+        <button type="button" class="btn ghost" data-action="open">Add images</button>
+      </section>
+
+      <section class="workspace" aria-label="Analysis workspace">
+        <div id="summaryBar" class="summary-bar"></div>
+        <div class="bench">
+          <div class="rail-wrap"><nav id="tabs" class="rail" role="tablist" aria-orientation="vertical" aria-label="Analyses"></nav></div>
+          <div id="panel" class="panel" role="tabpanel" tabindex="-1"></div>
+        </div>
+      </section>
+    </div>
+  </main>
+
+  <footer class="foot">
+    <p><strong>Privacy:</strong> every analysis runs in your browser; images never leave your device. Optional map / weather lookups run only when you click them.</p>
+    <p>Automated indicators support, but never replace, expert judgement – false positives and negatives occur. · Developed by <a href="https://github.com/0x0806" target="_blank" rel="noopener noreferrer">0x0806</a> · <a href="https://github.com/0x0806/Image-Forensics-Tool" target="_blank" rel="noopener noreferrer">Source</a></p>
+  </footer>
+
+  <input type="file" id="fileInput" accept="image/*,.heic,.heif,.avif,.tif,.tiff" multiple hidden>
+  <div id="dropOverlay" aria-hidden="true"><div>Drop images to analyse</div></div>
+  <div id="toasts" aria-live="polite"></div>
+
+  <dialog id="lightbox" class="lb" aria-label="Image viewer">
+    <div class="lb-bar"><strong class="lb-title"></strong>
+      <span class="lb-tools">
+        <button type="button" class="btn mini ghost" data-z="fit">Fit</button><button type="button" class="btn mini ghost" data-z="1">100%</button>
+        <button type="button" class="btn mini ghost" data-z="out" aria-label="Zoom out">−</button><button type="button" class="btn mini ghost" data-z="in" aria-label="Zoom in">＋</button>
+        <button type="button" class="btn mini ghost" data-z="save">⭳ PNG</button><button type="button" class="btn mini" data-close>Close ✕</button>
+      </span></div>
+    <div class="lb-body"></div>
+    <div class="lb-hint">Drag to pan · Ctrl + wheel to zoom · Esc to close</div>
+  </dialog>
+
+  <dialog id="settings" class="dlg" aria-label="Settings">
+    <div class="dlg-head"><h2>Settings</h2><button type="button" class="btn mini" data-close>✕</button></div>
+    <div class="dlg-body"></div>
+  </dialog>
+
+  <dialog id="help" class="dlg" aria-label="Help">
+    <div class="dlg-head"><h2>Help &amp; shortcuts</h2><button type="button" class="btn mini" data-close>✕</button></div>
+    <div class="dlg-body prose">
+      <h3>Keyboard</h3>
+      <p><kbd>O</kbd> open files · <kbd>1</kbd>–<kbd>9</kbd> jump to tab · <kbd>←</kbd><kbd>→</kbd> move between tabs · <kbd>?</kbd> this help · <kbd>Esc</kbd> close dialogs · <kbd>Ctrl</kbd>+<kbd>V</kbd> paste an image</p>
+      <h3>How to read the results</h3>
+      <ul>
+        <li><b>Severity badges</b>: Clean → Low → Medium → High. “Direct evidence” tests (hidden data, AI metadata, structure errors) are weighted far above statistical heuristics.</li>
+        <li><b>Suspicion index</b> (0–100) is a triage score that combines finished tests. It is not the probability that an image is fake.</li>
+        <li>Image-forensics cues are circumstantial. Re-saving, resizing, screenshots and social-media processing can create or erase every signal. Combine several independent tests and the context of the image.</li>
+      </ul>
+      <h3>Limitations</h3>
+      <ul>
+        <li>Copy-move detection finds translated copies only (no rotation / scaling).</li>
+        <li>Steganography tests target spatial-domain LSB embedding, not DCT-domain schemes inside JPEG.</li>
+        <li>Double-JPEG detection works when the last save is at equal or higher quality than the first.</li>
+        <li>AI-image cues are statistical hints; only explicit metadata (C2PA, generator parameters) is strong evidence.</li>
+        <li>Huge images are analysed on a native-resolution central region (see Settings) to keep the browser responsive.</li>
+      </ul>
+    </div>
+  </dialog>
+
+  <script src="js/util.js"></script>
+  <script src="js/parsers.js"></script>
+  <script src="js/analyses.js"></script>
+  <script src="js/ui.js"></script>
+  <script src="js/modules1.js"></script>
+  <script src="js/modules2.js"></script>
+  <script src="js/app.js"></script>
 </body>
 </html>

@@ -1,203 +1,64 @@
+# Image Forensics Tool
 
-# 🔍 Advanced Image Forensics Tool
+A static, dependency-free web app for examining whether an image has been edited, re-compressed, cloned, generated or has data hidden in it. Everything runs in your browser. Images are never uploaded.
 
-A professional-grade, fully static web application for comprehensive image analysis and digital forensics. This tool provides advanced features for detecting image manipulation, steganography, deepfakes, and various forms of digital forgery.
+**Live demo:** https://0x0806.github.io/Image-Forensics-Tool/
 
-## 🌐 Live Demo
+Open `index.html` directly or serve the folder with any static server. There is no build step.
 
-**[Try it live here](https://0x0806.github.io/Image-Forensics-Tool/)**
+## What it does
 
-## ✨ Features
+Each test returns a severity (Clean, Low, Medium, High), the evidence behind it and a visualisation. A weighted **suspicion index** (0–100) combines the finished tests. Direct evidence such as hidden data or AI-generator metadata counts far more than statistical heuristics. The index is a triage aid, not a probability of forgery.
 
-### 📊 **Metadata Analysis**
-- Complete EXIF data extraction and analysis
-- Detection of editing software traces
-- GPS location data extraction
-- Timestamp verification
-- Warning system for suspicious metadata
+| Area | Tests |
+|---|---|
+| **File & metadata** | Real format detection (magic bytes vs. extension/MIME), full EXIF/TIFF parser with GPS, XMP, ICC, JPEG/PNG/GIF/WebP structure, PNG CRC checks, data appended after the end marker (with payload type sniffing), EXIF thumbnail vs. image mismatch, date and dimension consistency, editing-software and AI/C2PA provenance traces, MD5 and SHA-256 |
+| **Compression** | JPEG quality from the real quantisation tables (IJG fit), table fingerprint, 8×8 grid phase (detects crops/shifts and past JPEG history in PNGs), regional grid-mismatch map, double-quantisation test, JPEG ghosts |
+| **Pixels** | Histograms with moments, clipping and comb detection; Error Level Analysis with texture-normalised outlier tiles; local noise map (Immerkaer); PRNU camera fingerprint built from reference photos and correlated with the image |
+| **Steganography** | Chi-square pairs-of-values test with real p-values (progressive), RS analysis payload estimate, LSB payload extraction with signature detection, bit-plane explorer |
+| **Manipulation** | DCT block-matching copy-move detector with shift-vector voting; combined splicing map that fuses noise, ELA, JPEG grid, focus and illumination cues; illumination-direction and edge/focus consistency |
+| **Synthetic images** | 2-D FFT power spectrum, radial slope and periodic-peak detection, explicit AI-generator metadata, with honest caveats |
+| **Context** | NOAA sun position for the claimed place and time, shadow-direction analysis, optional OpenStreetMap preview and Open-Meteo historical-weather cross-check (only on click) |
+| **Comparison** | aHash, dHash and DCT pHash, SSIM/PSNR with wipe and difference views, near-duplicate matrix across a batch, links to reverse-image-search engines |
+| **Tools** | Forensic viewer (channel isolation, levels, equalise, sharpen, high-pass, noise amplifier, gradients, 8× loupe), lightbox with pan/zoom, light/dark theme, keyboard navigation |
+| **Output** | JSON, self-contained HTML report with embedded visualisations, PDF via the print dialog, batch CSV; case ID, examiner and notes fields |
 
-### 📈 **Histogram Analysis**
-- RGB channel histogram visualization
-- Luminance analysis
-- Statistical calculations (mean, standard deviation)
-- Interactive channel toggling
-- Anomaly detection in color distributions
+## Using it
 
-### ⚡ **Error Level Analysis (ELA)**
-- Configurable JPEG quality levels
-- Visual difference highlighting
-- Compression artifact detection
-- Manipulation probability scoring
-- Side-by-side comparison views
+1. Drop, browse or paste (`Ctrl+V`) one or more images. Several files open as a film strip and a batch table.
+2. Analyses run automatically. Pick a test in the left rail; `1`–`9` jump between tabs, `?` shows help.
+3. Use **Re-run** after changing a test's controls, and **Settings** to change the analysis resolution.
+4. Export from **Report & Export**.
 
-### 🔐 **Steganography Detection**
-- **LSB Analysis**: Least Significant Bit pattern detection
-- **Chi-Square Test**: Statistical analysis for hidden data
-- **Bit Plane Analysis**: Visual representation of all 8 bit planes
-- Randomness scoring and interpretation
+## Limits worth knowing
 
-### 🗜️ **Compression Analysis**
-- JPEG quality estimation
-- DCT block grid visualization
-- Double compression detection
-- Artifact pattern analysis
+- Forensic cues are circumstantial. Re-saving, resizing, screenshots and platform processing can create or erase any of them. Combine independent tests and context.
+- Copy-move finds translated copies only (no rotation or scaling).
+- Steganography tests target spatial-domain LSB embedding, not DCT-domain schemes inside JPEG.
+- Double-JPEG detection works when the last save was at equal or higher quality than the first.
+- AI-image cues from pixels are hints. Only explicit metadata (C2PA, generator parameters) is strong evidence.
+- Images larger than the configured region (default 2560 px) are analysed on a native-resolution central crop so JPEG grids and noise stay intact.
+- HEIC/TIFF/AVIF decoding depends on your browser.
 
-### 🔄 **Similarity & Reverse Search**
-- **Perceptual Hashing**: aHash, dHash, pHash generation
-- **Image Comparison**: Structural and color similarity
-- **Duplicate Detection**: Find related images
-- Hash-based matching algorithms
+## Privacy
 
-### 🤖 **Deepfake Detection**
-- **AI Generation Analysis**: Neural network artifact detection
-- **GAN Detection**: Generative model fingerprinting
-- **Frequency Analysis**: FFT-based anomaly detection
-- **Texture Consistency**: Pattern irregularity detection
+All processing is local. The only network requests are the ones you trigger explicitly: the map preview (openstreetmap.org) and the weather check (open-meteo.com), which send coordinates or a place name and a date. There are no analytics and no cookies; settings use `localStorage`.
 
-### ✂️ **Splice Detection**
-- **Illumination Analysis**: Lighting consistency verification
-- **Edge Pattern Analysis**: Boundary irregularity detection
-- **Shadow Vector Analysis**: Light source verification
-- Multi-region comparison algorithms
+## Project layout
 
-### 📋 **Copy-Move Forgery Detection**
-- **Keypoint Matching**: SIFT-like duplicate region detection
-- **Block Matching**: Configurable block size analysis
-- **Visual Highlighting**: Color-coded match visualization
-- Similarity threshold configuration
+```
+index.html        page shell
+style.css         design system (light table / darkroom themes)
+js/util.js        statistics, FFT/DCT, MD5/SHA-256/CRC32, helpers
+js/parsers.js     JPEG/PNG/GIF/WebP/TIFF/EXIF/XMP/ICC parsing, quantisation analysis
+js/analyses.js    pure algorithms (DOM-free): ELA, RS/chi-square, copy-move, noise, PRNU, spectrum, hashes, sun…
+js/ui.js          DOM helpers, charts, lightbox
+js/modules*.js    the analysis modules and their views
+js/app.js         loading, tabs, batch, scoring, report export
+```
 
-### 🌍 **Geolocation Verification**
-- **Shadow Analysis**: Solar angle calculations
-- **Weather Consistency**: Historical weather verification
-- **Landmark Detection**: Architectural element recognition
-- **Metadata Cross-reference**: Location data validation
+`util`, `parsers` and `analyses` have no DOM dependency and can be loaded in Node for testing.
 
-### 📊 **Noise Analysis**
-- **Sensor Noise Pattern**: Camera fingerprinting
-- **PRNU Analysis**: Photo Response Non-uniformity detection
-- **Camera Identification**: Device-specific signatures
-- **Noise Level Assessment**: Quality metrics
+## Licence & author
 
-### 📤 **Export & Reporting**
-- **JSON Export**: Complete analysis data
-- **HTML Reports**: Professional formatted reports
-- **PDF Generation**: Print-ready documentation
-- **Batch Processing**: Multiple image analysis
-
-## 🚀 Getting Started
-
-### Prerequisites
-- Modern web browser (Chrome, Firefox, Safari, Edge)
-- No installation required - fully client-side processing
-
-### Usage
-
-1. **Upload Images**: Drag and drop or click to select image files
-2. **Select Analysis**: Choose from 11 different forensic analysis tabs
-3. **Configure Parameters**: Adjust settings for specific analyses
-4. **Review Results**: Examine detailed findings and visualizations
-5. **Export Reports**: Download comprehensive analysis reports
-
-### Supported Formats
-- JPEG/JPG
-- PNG
-- GIF
-- WebP
-- TIFF
-- BMP
-
-## 🛠️ Technical Implementation
-
-### Architecture
-- **Frontend**: Vanilla JavaScript, HTML5, CSS3
-- **Processing**: Client-side image analysis algorithms
-- **Visualization**: HTML5 Canvas API
-- **Security**: No server communication - all processing local
-
-### Key Algorithms
-- **Sobel Edge Detection**: For edge consistency analysis
-- **DCT Analysis**: JPEG compression assessment
-- **Perceptual Hashing**: Image similarity detection
-- **Statistical Analysis**: Chi-square testing for steganography
-- **Frequency Domain Analysis**: FFT-based artifact detection
-
-### Performance
-- Real-time processing for most analyses
-- Optimized algorithms for web browsers
-- Progressive loading for large images
-- Memory-efficient batch processing
-
-## 🔧 Advanced Features
-
-### Batch Analysis
-Process multiple images simultaneously with comparative analysis across the entire dataset.
-
-### Custom Thresholds
-Adjust sensitivity levels for different detection algorithms based on specific use cases.
-
-### Professional Reporting
-Generate court-ready reports with detailed methodology and findings documentation.
-
-### Cross-Platform Compatibility
-Works seamlessly across all modern devices and operating systems.
-
-## 🎯 Use Cases
-
-- **Digital Forensics**: Law enforcement investigations
-- **Media Verification**: Journalism and fact-checking
-- **Academic Research**: Computer vision and security research
-- **Content Authentication**: Social media platform verification
-- **Legal Evidence**: Court admissible image analysis
-- **Security Auditing**: Corporate image asset verification
-
-## 🔒 Privacy & Security
-
-- **No Data Upload**: All processing happens locally in your browser
-- **Privacy First**: No tracking, analytics, or data collection
-- **Secure Processing**: Images never leave your device
-- **Open Source**: Transparent algorithms and implementation
-
-## 📱 Browser Support
-
-| Browser | Version | Status |
-|---------|---------|--------|
-| Chrome | 60+ | ✅ Full Support |
-| Firefox | 55+ | ✅ Full Support |
-| Safari | 12+ | ✅ Full Support |
-| Edge | 79+ | ✅ Full Support |
-
-## 🤝 Contributing
-
-This tool is actively maintained and enhanced. For feature requests, bug reports, or contributions, please contact the developer.
-
-## 📄 License
-
-This project is developed for educational and professional forensic analysis purposes.
-
-## 👨‍💻 Developer
-
-**Developed by 0x0806**
-
-- Advanced computer vision algorithms
-- Digital forensics expertise
-- Web security implementations
-- Image processing optimization
-
-## 🔗 Links
-
-- **Live Demo**: [https://0x0806.github.io/Image-Forensics-Tool/](https://0x0806.github.io/Image-Forensics-Tool/)
-- **Documentation**: Comprehensive in-app help and tooltips
-- **Updates**: Regular feature additions and algorithm improvements
-
-## 📊 Statistics
-
-- **11+ Analysis Types**: Comprehensive forensic coverage
-- **50+ Detection Algorithms**: Professional-grade accuracy
-- **Real-time Processing**: Instant results for most analyses
-- **Cross-platform**: Works on any modern device
-
----
-
-**⚠️ Disclaimer**: This tool is designed for legitimate forensic analysis, research, and educational purposes. Users are responsible for ensuring compliance with applicable laws and regulations when analyzing images.
-
-**🔍 Professional Note**: While this tool provides sophisticated analysis capabilities, complex forensic investigations may require additional specialized software and expert interpretation of results.
+For research, education and professional forensic triage. Developed by [0x0806](https://github.com/0x0806). Automated results do not replace expert examination and are not a legal determination of authenticity.
