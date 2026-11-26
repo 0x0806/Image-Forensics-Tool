@@ -37,7 +37,7 @@
           <h2>Open an image to inspect its history</h2>
           <p>Drag files onto this page, click to browse, or paste from the clipboard (<kbd>Ctrl</kbd>+<kbd>V</kbd>). Select several to compare them as a batch. Everything is analysed in your browser.</p>
           <span class="btn primary big">Choose images</span>
-          <p class="fine">JPEG, PNG, WebP, GIF and BMP everywhere; TIFF, AVIF and HEIC where your browser can decode them.</p>
+          <p class="fine">JPEG, PNG, WebP, GIF, BMP, ICO, AVIF, HEIC/HEIF, JPEG XL, TIFF, PSD/PSB, TGA, QOI, DDS, HDR, PNM/PAM/PFM, PCX, SVG and camera RAW (DNG, CR2, CR3, NEF, ARW, ORF, RW2, RAF… via the embedded preview). Any other file still gets a structure, metadata and hash report.</p>
           <ul class="feature-list" aria-label="Included analyses">
             <li>EXIF, XMP and ICC metadata</li><li>Hidden and appended data</li><li>Error level analysis</li><li>LSB, RS and chi-square steganography tests</li>
             <li>JPEG quality, grid and ghosts</li><li>Double-compression test</li><li>Noise map and PRNU fingerprint</li><li>Copy-move and splicing maps</li>
@@ -66,7 +66,7 @@
     <p>Automated indicators support, but never replace, expert judgement – false positives and negatives occur. · Developed by <a href="https://github.com/0x0806" target="_blank" rel="noopener noreferrer">0x0806</a> · <a href="https://github.com/0x0806/Image-Forensics-Tool" target="_blank" rel="noopener noreferrer">Source</a></p>
   </footer>
 
-  <input type="file" id="fileInput" accept="image/*,.heic,.heif,.avif,.tif,.tiff" multiple hidden>
+  <input type="file" id="fileInput" accept="image/*,.jpg,.jpeg,.jpe,.jfif,.png,.apng,.gif,.webp,.bmp,.dib,.ico,.cur,.tif,.tiff,.heic,.heif,.hif,.avif,.jxl,.jp2,.j2k,.jpf,.jpx,.psd,.psb,.tga,.qoi,.dds,.hdr,.exr,.pbm,.pgm,.ppm,.pnm,.pam,.pfm,.pcx,.svg,.dng,.cr2,.cr3,.crw,.nef,.nrw,.arw,.srf,.sr2,.orf,.rw2,.raf,.pef,.srw,.erf,.3fr,.fff,.kdc,.dcr,.mos,.iiq,.rwl,.mef,.x3f,.mrw,.raw,*/*" multiple hidden>
   <div id="dropOverlay" aria-hidden="true"><div>Drop images to analyse</div></div>
   <div id="toasts" aria-live="polite"></div>
 
@@ -104,14 +104,17 @@
         <li>Double-JPEG detection works when the last save is at equal or higher quality than the first.</li>
         <li>AI-image cues are statistical hints; only explicit metadata (C2PA, generator parameters) is strong evidence.</li>
         <li>Huge images are analysed on a native-resolution central region (see Settings) to keep the browser responsive.</li>
+        <li>RAW files are analysed through their embedded preview; files that cannot be decoded get a metadata-only report.</li>
       </ul>
     </div>
   </dialog>
 
   <script src="js/util.js"></script>
   <script src="js/parsers.js"></script>
+  <script src="js/decoders.js"></script>
   <script src="js/analyses.js"></script>
   <script src="js/ui.js"></script>
+  <script src="js/decode.js"></script>
   <script src="js/modules1.js"></script>
   <script src="js/modules2.js"></script>
   <script src="js/app.js"></script>

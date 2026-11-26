@@ -3,7 +3,7 @@
   'use strict';
   const FX = g.FX, U = FX.ui, h = FX.h, S = FX.S;
   const $ = (id) => document.getElementById(id);
-  const VERSION = '2.1.0';
+  const VERSION = '3.0.0';
   let idSeq = 1;
   S.tab = 'overview';
 
@@ -55,11 +55,12 @@
   }
 
   /* ---------- loading ---------- */
-  const OK_EXT = /\.(jpe?g|jfif|png|gif|webp|bmp|tiff?|avif|heic|heif)$/i;
   async function addFiles(list) {
-    const files = Array.from(list).filter((f) => f.type.startsWith('image/') || OK_EXT.test(f.name));
+    // every file is accepted: the real format is identified from its bytes, and files that cannot be decoded still get
+    // hashes, structure and metadata analysis
+    const files = Array.from(list).filter((f) => f.size > 0);
     const skipped = list.length - files.length;
-    if (skipped) U.toast(`${skipped} non-image file(s) skipped`, 'err');
+    if (skipped) U.toast(`${skipped} empty file(s) skipped`, 'err');
     if (!files.length) return;
     if (files.length > 200) { U.toast('Only the first 200 files were added', 'err'); files.length = 200; }
     document.body.classList.add('has-items');
@@ -75,18 +76,17 @@
       renderQueue();
       if (!picked && added[i].status === 'ready') { picked = true; await selectItem(added[i]); }
       else if (added[i].status === 'error') U.toast(`${added[i].file.name}: ${added[i].error}`, 'err');
+      if (added[i].noPixels) U.toast(`${added[i].file.name}: ${added[i].decodeError} Metadata and structure are still analysed.`, 'err');
     }
     progress(null);
     renderTabs(); renderPanel();
   }
   async function decode(it) {
-    if (it.canvas) return;
-    const bmp = await createImageBitmap(new Blob([it.buf], { type: it.file.type || 'application/octet-stream' }));
-    if (bmp.width * bmp.height > 150e6) throw new Error(`Image is ${(bmp.width * bmp.height / 1e6).toFixed(0)} MP – too large for in-browser analysis (limit 150 MP)`);
-    const c = document.createElement('canvas'); c.width = bmp.width; c.height = bmp.height;
-    c.getContext('2d', { willReadFrequently: true }).drawImage(bmp, 0, 0);
-    bmp.close && bmp.close();
-    it.canvas = c; it.w = c.width; it.h = c.height;
+    if (it.canvas || it.noPixels) return;
+    const r = await FX.decodeImage(it.buf, it.info, it.file);
+    it.canvas = r.canvas; it.w = r.canvas.width; it.h = r.canvas.height;
+    it.dec = { codec: r.codec, note: r.note, partial: r.partial, preview: r.preview, vector: r.vector };
+    it.info.decode = it.dec;
   }
   async function loadItem(it, keep) {
     try {
@@ -96,11 +96,19 @@
       const u8 = new Uint8Array(it.buf);
       it.hashes = { md5: FX.md5(u8), sha256: FX.sha256(u8) };
       await FX.tick();
-      await decode(it);
+      try { await decode(it); }
+      catch (e) {
+        // keep the file: metadata, structure and hashes do not need pixels
+        console.warn(it.file.name, e.details || e);
+        it.noPixels = true; it.decodeError = e.message; it.status = 'ready'; it.w = 0; it.h = 0;
+        it.thumb = null; it.quick = null;
+        return;
+      }
       const sc = FX.getScaled(it, 512), th = document.createElement('canvas'), k = 72 / Math.max(sc.w, sc.h);
       th.width = Math.max(1, Math.round(sc.w * k)); th.height = Math.max(1, Math.round(sc.h * k));
       th.getContext('2d').drawImage(sc.canvas, 0, 0, th.width, th.height);
       it.thumb = th.toDataURL('image/jpeg', 0.7);
+      const pv = FX.getScaled(it, 640).canvas; it.previewUrl = pv.toDataURL('image/jpeg', 0.85);
       it.quick = { pHash: FX.hashes(FX.toGray(sc.img), sc.w, sc.h).pHash };
       it.status = 'ready';
       if (!keep) releaseHeavy(it);
@@ -108,15 +116,13 @@
       console.error(e);
       it.status = 'error';
       const fmt = it.info ? it.info.format : 'UNKNOWN';
-      it.error = /decode|source image|InvalidState/i.test(e.message)
-        ? (fmt === 'UNKNOWN' ? 'This file is not a recognised image (no valid image signature).' : /JPEG|PNG|GIF|WEBP|BMP/.test(fmt) ? `This ${fmt} is damaged or truncated and cannot be decoded.` + (it.info && it.info.warnings.length ? ' Parser: ' + it.info.warnings[0] : '') : `Your browser cannot decode ${fmt} files (support varies: HEIC mostly Safari, TIFF mostly Safari).`)
-        : e.message;
+      it.error = `Could not read ${fmt === 'UNKNOWN' ? 'this file' : 'this ' + fmt + ' file'}: ${e.message}`;
       if (it.info) it.hashes = it.hashes || {};
     }
   }
   function releaseHeavy(it) {
     it.snap = { sus: FX.suspicion(it), mods: Object.fromEntries(Object.entries(it.res).map(([k, v]) => [k, { sev: v.sev, summary: v.summary }])), top: topFinding(it) };
-    it.canvas = null; it.cache = {}; it.d = {}; it.released = true;
+    it.canvas = null; it.cache = {}; it.d = {}; it.released = !it.noPixels;
   }
   function topFinding(it) {
     let best = null;
@@ -129,6 +135,7 @@
     if (S.cur && S.cur !== it && S.items.length > 1) releaseHeavy(S.cur);
     S.cur = it;
     if (it.released) { try { await decode(it); } catch (e) { U.toast(e.message, 'err'); return; } it.res = {}; it.released = false; it.autoStarted = false; }
+    if (it.noPixels && it.res && !it.autoStarted) it.res = {};
     document.body.classList.add('has-image');
     renderQueue(); renderSummaryBar(); renderTabs(); renderPanel();
     if (S.settings.autoRun && !it.autoStarted) runAll(it);
@@ -136,11 +143,18 @@
 
   /* ---------- running ---------- */
   const DEPS = { ela: ['splice'], noise: ['splice', 'frequency'], compression: ['splice'] };
+  FX.needsPixels = (m) => m.pixels !== false;
   FX.runModule = async function (m, it) {
-    if (!m.run || !it.canvas) return;
+    if (!m.run || (!it.canvas && FX.needsPixels(m))) return;
     if (it.busy[m.key]) return it.busy[m.key];
     const p = (async () => {
-      try { it.res[m.key] = await m.run(it); }
+      try {
+        it.res[m.key] = await m.run(it);
+        // pixel statistics of a rasterised vector drawing say nothing about editing or cameras
+        if (it.dec && it.dec.vector && FX.needsPixels(m) && it.res[m.key].sev) {
+          const r = it.res[m.key]; r.findings.forEach((f) => { if (f.sev) { f.sev = 0; f.text += ' (Vector graphic: not meaningful.)'; } }); r.sev = 0;
+        }
+      }
       catch (e) { console.error(m.key, e); it.res[m.key] = { sev: 0, summary: 'Test failed: ' + e.message, findings: [{ sev: 0, text: 'This test failed to run: ' + e.message }], data: {}, error: true }; }
       finally { delete it.busy[m.key]; }
       FX.onResultChanged(it, m.key);
@@ -157,9 +171,9 @@
   }
   async function runAll(it, force) {
     it.autoStarted = true;
-    const mods = FX.modules.filter((m) => m.run && (force || m.auto));
+    const mods = FX.modules.filter((m) => m.run && (force || m.auto) && (!it.noPixels || !FX.needsPixels(m)));
     for (let i = 0; i < mods.length; i++) {
-      if (it.released || !it.canvas) return;
+      if (it.released || (!it.canvas && !it.noPixels)) return;
       if (S.cur === it) progress(i / mods.length, `Analysing: ${mods[i].title}`);
       if (force || !it.res[mods[i].key]) { if (force) { delete it.res[mods[i].key]; delete it.d[mods[i].key]; } await FX.runModule(mods[i], it); }
       await FX.tick();
@@ -181,7 +195,7 @@
         h('button', { type: 'button', class: 'frame-btn', onclick: () => selectItem(it), 'aria-current': S.cur === it ? 'true' : null, title: it.file.name },
           it.thumb ? h('img', { src: it.thumb, alt: '', width: 64, height: 64 }) : h('span', { class: 'frame-ph', text: it.status === 'error' ? '!' : '…' }),
           h('span', { class: 'frame-name', text: it.file.name }),
-          h('span', { class: 'frame-sub', text: it.status === 'error' ? 'Cannot read' : it.status === 'loading' ? 'Loading' : sus && sus.tests ? `Index ${sus.index}` : `${it.w}×${it.h}` })),
+          h('span', { class: 'frame-sub', text: it.status === 'error' ? 'Cannot read' : it.status === 'loading' ? 'Loading' : it.noPixels ? 'Metadata only' : sus && sus.tests ? `Index ${sus.index}` : `${it.w}×${it.h}` })),
         h('button', { type: 'button', class: 'frame-x', 'aria-label': 'Remove ' + it.file.name, title: 'Remove', onclick: () => removeItem(it) }, '×'));
     }));
     document.body.classList.toggle('multi', S.items.length > 1);
@@ -199,10 +213,10 @@
     if (!it) { bar.replaceChildren(); return; }
     const sus = FX.suspicion(it), info = it.info;
     const q = info.qualityInfo && info.qualityInfo.luma ? 'JPEG Q≈' + info.qualityInfo.luma.quality : null;
-    const thumb = h('button', { type: 'button', class: 'sb-thumb specimen', 'aria-label': 'Enlarge image', onclick: () => U.lightbox(it.canvas, it.file.name) }, h('img', { src: it.thumb, alt: '' }));
+    const thumb = it.noPixels ? h('div', { class: 'sb-thumb specimen nopix', title: it.decodeError, text: info.format }) : h('button', { type: 'button', class: 'sb-thumb specimen', 'aria-label': 'Enlarge image', onclick: () => U.lightbox(it.canvas, it.file.name) }, h('img', { src: it.thumb, alt: '' }));
     bar.replaceChildren(thumb,
       h('div', { class: 'sb-main' }, h('h2', { class: 'sb-name', title: it.file.name, text: it.file.name }),
-        h('p', { class: 'sb-facts' }, [info.format, `${it.w} × ${it.h} px`, FX.fmtBytes(it.file.size), q, info.exif && info.exif.flat.Model, info.exif && info.exif.gps ? 'has GPS' : null].filter(Boolean).join('  ·  ')),
+        h('p', { class: 'sb-facts' }, [info.format + (info.raw ? ' · ' + info.raw : ''), it.noPixels ? 'not decodable – metadata only' : `${it.w} × ${it.h} px`, it.dec && (it.dec.preview || it.dec.partial) ? (it.dec.preview ? 'embedded preview' : 'partially decoded') : null, FX.fmtBytes(it.file.size), q, info.exif && info.exif.flat.Model, info.exif && info.exif.gps ? 'has GPS' : null].filter(Boolean).join('  ·  ')),
         h('div', { class: 'sb-actions' }, U.btn('Run all tests', () => runAll(it, true), 'primary', { title: 'Run every analysis again' }), U.btn('Report', () => switchTab('report'), 'ghost'))),
       h('div', { class: 'index', title: 'Weighted combination of all completed tests. Not a probability.' },
         h('div', { class: 'index-head' }, h('span', { class: 'index-num', text: sus.tests ? sus.index : '–' }), h('span', { class: 'index-lab' }, h('strong', { text: sus.label }), h('span', { text: sus.tests ? `suspicion index from ${sus.tests} tests` : 'tests running' }))),
@@ -214,7 +228,7 @@
   function renderTabs() {
     const nav = $('tabs'), it = S.cur, out = [];
     for (const [label, keys] of GROUPS) {
-      const tabs = keys.map(tabMeta).filter((t) => t && !(t.key === 'batch' && S.items.length < 2));
+      const tabs = keys.map(tabMeta).filter((t) => t && !(t.key === 'batch' && S.items.length < 2) && !(it && it.noPixels && FX.modules.includes(t) && (t.noRun || FX.needsPixels(t))));
       if (!tabs.length) continue;
       if (label) out.push(h('div', { class: 'rail-group', role: 'presentation', text: label }));
       for (const t of tabs) {
@@ -239,8 +253,10 @@
   function renderPanel() {
     const panel = $('panel'), it = S.cur, tm = tabMeta(S.tab);
     if (!it) { panel.replaceChildren(); return; }
-    const m = FX.byKey(S.tab);
-    const head = h('header', { class: 'panel-head' }, h('div', null, h('h2', null, tm.title), h('p', { class: 'desc', text: tm.desc })));
+    let m = FX.byKey(S.tab);
+    if (it.noPixels && m && (m.noRun || (m.run && FX.needsPixels(m)))) { S.tab = 'overview'; m = null; renderTabs(); }
+    const tm2 = tabMeta(S.tab);
+    const head = h('header', { class: 'panel-head' }, h('div', null, h('h2', null, tm2.title), h('p', { class: 'desc', text: tm2.desc })));
     const body = h('div', { class: 'panel-body' });
     const res = it.res[S.tab];
     if (m && m.run) {
@@ -266,7 +282,7 @@
 
   /* ---------- overview ---------- */
   function renderOverview(it, root) {
-    const sus = FX.suspicion(it), mods = FX.modules.filter((m) => m.run);
+    const sus = FX.suspicion(it), mods = FX.modules.filter((m) => m.run && (!it.noPixels || !FX.needsPixels(m)));
     const pending = mods.filter((m) => !it.res[m.key]).length;
     const rows = mods.map((m) => {
       const r = it.res[m.key];
@@ -282,8 +298,10 @@
         U.ruler(sus.tests ? sus.index : 0),
         sus.parts.length ? h('p', { class: 'muted' }, 'Driven by: ' + sus.parts.sort((a, b) => b.contribution - a.contribution).slice(0, 3).map((p) => p.title).join(', ')) : (sus.tests ? h('p', { class: 'ok-line' }, '✔ No test raised a concern.') : null),
         h('p', { class: 'note' }, 'The index combines tests by reliability (hard evidence such as hidden data or AI metadata weighs far more than statistical heuristics). It is a triage aid, not a probability of forgery.')]),
-      U.card('Image', [h('button', { type: 'button', class: 'preview-btn specimen', onclick: () => U.lightbox(it.canvas, it.file.name), 'aria-label': 'Enlarge image' }, h('img', { src: (it.url = it.url || URL.createObjectURL(it.file)), alt: 'Selected image', class: 'preview' })),
-        U.kv([['Format', info.format], ['Dimensions', `${it.w} × ${it.h}`], ['Camera', info.exif && [info.exif.flat.Make, info.exif.flat.Model].filter(Boolean).join(' ')], ['Software', info.exif && info.exif.flat.Software], ['Captured', info.exif && info.exif.flat.DateTimeOriginal], ['SHA-256', it.hashes.sha256.slice(0, 20) + '…', { copy: false }]])]),
+      U.card('Image', [it.noPixels ? h('div', { class: 'nopix-box' }, h('strong', { text: 'Pixels not available' }), h('p', { text: it.decodeError + ' Only file structure, metadata and hashes were analysed.' }))
+        : h('button', { type: 'button', class: 'preview-btn specimen', onclick: () => U.lightbox(it.canvas, it.file.name), 'aria-label': 'Enlarge image' }, h('img', { src: it.previewUrl, alt: 'Selected image', class: 'preview' })),
+        it.dec && it.dec.note ? h('p', { class: 'note', text: 'ℹ ' + it.dec.note }) : null,
+        U.kv([['Format', info.format + (info.raw ? ` (${info.raw})` : '')], ['Decoded with', it.dec && it.dec.codec], ['Dimensions', it.noPixels ? null : `${it.w} × ${it.h}`], ['Camera', info.exif && [info.exif.flat.Make, info.exif.flat.Model].filter(Boolean).join(' ')], ['Software', info.exif && info.exif.flat.Software], ['Captured', info.exif && info.exif.flat.DateTimeOriginal], ['SHA-256', it.hashes.sha256.slice(0, 20) + '…', { copy: false }]])]),
       U.card('Top findings', all.length ? U.findings(all.slice(0, 8).map((f) => ({ sev: f.sev, text: `[${f.mod.title.split(/ [&(]/)[0]}] ${f.text}` }))) : h('p', { class: 'ok-line' }, pending ? 'Analyses still running…' : '✔ No findings above "clean".'), { class: 'wide' }),
       U.card('All tests', U.table(['Test', 'Result', 'Summary', 'Evidence type'], rows), { class: 'wide' })));
     if (pending) root.append(h('p', { class: 'note' }, U.btn('Run remaining analyses', () => runAll(it, false), 'primary')));
@@ -298,6 +316,7 @@
         progress(i / items.length, `Batch ${i + 1}/${items.length}: ${items[i].file.name}`);
         const it = items[i];
         if (it.released) { try { await decode(it); it.released = false; it.res = {}; } catch (e) { continue; } }
+        if (it.noPixels) it.autoStarted = false;
         await runAll(it, false);
         if (it !== S.cur) releaseHeavy(it);
         renderQueue();
@@ -307,6 +326,7 @@
       renderPanel(); U.toast('Batch analysis finished', 'ok');
     }, 'primary');
     const rows = S.items.map((it) => {
+      if (it.noPixels) return [h('button', { type: 'button', class: 'link', onclick: () => selectItem(it).then(() => switchTab('overview')) }, it.file.name), it.info.format, FX.fmtBytes(it.file.size), '–', '–', it.info.exif ? [it.info.exif.flat.Make, it.info.exif.flat.Model].filter(Boolean).join(' ') || 'EXIF' : 'none', 'metadata only', it.decodeError];
       const sus = it.status !== 'ready' ? null : it.released && it.snap ? it.snap.sus : FX.suspicion(it);
       const top = it.released && it.snap ? it.snap.top : topFinding(it);
       return [h('button', { type: 'button', class: 'link', onclick: () => selectItem(it).then(() => switchTab('overview')) }, it.file.name), it.info ? it.info.format : '–', FX.fmtBytes(it.file.size), it.w ? `${it.w}×${it.h}` : '–',
@@ -341,7 +361,7 @@
     return {
       tool: 'Advanced Image Forensics Tool', version: VERSION, generated: new Date().toISOString(),
       case: it.meta,
-      file: { name: it.file.name, size: it.file.size, mime: it.file.type, detectedFormat: info.format, width: it.w, height: it.h, lastModified: new Date(it.file.lastModified).toISOString(), md5: it.hashes.md5, sha256: it.hashes.sha256 },
+      file: { name: it.file.name, size: it.file.size, mime: it.file.type, detectedFormat: info.format, raw: info.raw || null, decodedWith: it.dec ? it.dec.codec : null, decodeNote: it.dec ? it.dec.note : it.decodeError || null, width: it.w, height: it.h, lastModified: new Date(it.file.lastModified).toISOString(), md5: it.hashes.md5, sha256: it.hashes.sha256 },
       suspicion: { index: sus.index, label: sus.label, testsCompleted: sus.tests, note: 'Triage aid, not a probability of forgery.' },
       metadata: { exif: info.exif ? sanitize(info.exif.flat) : null, gps: info.exif ? sanitize(info.exif.gps) : null, xmp: sanitize(info.xmpSummary), warnings: info.warnings, trailing: info.trailing ? { offset: info.trailing.offset, length: info.trailing.length, kind: info.trailing.kind } : null, indicators: info.indicators.map((i) => ({ kind: i.kind, label: i.label })) },
       jpeg: info.qualityInfo ? sanitize({ lumaQuality: info.qualityInfo.luma && info.qualityInfo.luma.quality, exactIJG: info.qualityInfo.luma && info.qualityInfo.luma.exact, chromaQuality: info.qualityInfo.chroma && info.qualityInfo.chroma.quality, tableMD5: info.qualityInfo.hash, subsampling: info.jpeg.sof && info.jpeg.sof.subsampling, progressive: info.jpeg.progressive }) : null,
@@ -396,7 +416,7 @@
         <ul>${r.findings.length ? r.findings.sort((a, b) => b.sev - a.sev).map((f) => `<li><span class="b" style="background:${sevCol[f.sev]}">${esc(U.sevName[f.sev])}</span> ${esc(f.text)}</li>`).join('') : '<li class="ok">No anomalies detected.</li>'}</ul>
         ${figs.map((f) => `<figure><img src="${f.url}" alt="${esc(f.caption)}"><figcaption>${esc(f.caption)}</figcaption></figure>`).join('')}</section>`;
     }).join('');
-    const thumb = FX.getScaled(it, 520).canvas.toDataURL('image/jpeg', 0.85);
+    const thumb = it.noPixels ? null : FX.getScaled(it, 520).canvas.toDataURL('image/jpeg', 0.85);
     const exifRows = it.info.exif ? Object.entries(it.info.exif.flat).map(([k, v]) => `<tr><th>${esc(k)}</th><td>${esc(String(v).slice(0, 300))}</td></tr>`).join('') : '';
     return `<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>Forensics report – ${esc(it.file.name)}</title>
 <style>body{font:14px/1.5 system-ui,Segoe UI,Roboto,sans-serif;max-width:960px;margin:24px auto;padding:0 16px;color:#111}h1{margin:0}h2{border-bottom:2px solid #e5e7eb;padding-bottom:4px;margin-top:28px;font-size:18px}
@@ -404,8 +424,8 @@
 figure{margin:12px 0;break-inside:avoid}figure img{max-width:100%;border:1px solid #e5e7eb;border-radius:6px}figcaption{font-size:12px;color:#555}li{margin:4px 0}.ok{color:#16a34a;list-style:none}.top{display:flex;gap:20px;flex-wrap:wrap;align-items:flex-start}.score{font-size:48px;font-weight:700;color:${sus.index < 20 ? '#16a34a' : sus.index < 45 ? '#ca8a04' : '#dc2626'}}
 .mono{font-family:ui-monospace,monospace;font-size:12px}.foot{margin-top:32px;font-size:12px;color:#666;border-top:1px solid #e5e7eb;padding-top:8px}@media print{section{break-inside:avoid-page}}</style></head><body>
 <h1>Image Forensics Report</h1><p>Generated ${esc(new Date(d.generated).toLocaleString())} · Advanced Image Forensics Tool v${VERSION}</p>
-<div class="top"><img src="${thumb}" alt="Analysed image" style="max-width:300px;border-radius:8px;border:1px solid #e5e7eb"><div><div class="score">${sus.index}<span style="font-size:16px;color:#555"> / 100 · ${esc(sus.label)}</span></div><p>Suspicion index – a weighted triage score, <b>not</b> a probability of forgery.</p>
-<table><tr><th>File</th><td>${esc(d.file.name)}</td></tr><tr><th>Format</th><td>${esc(d.file.detectedFormat)} · ${d.file.width}×${d.file.height} · ${esc(FX.fmtBytes(d.file.size))}</td></tr><tr><th>MD5</th><td class="mono">${d.file.md5}</td></tr><tr><th>SHA-256</th><td class="mono">${d.file.sha256}</td></tr>
+<div class="top">${thumb ? `<img src="${thumb}" alt="Analysed image" style="max-width:300px;border-radius:8px;border:1px solid #e5e7eb">` : '<p><b>Pixels could not be decoded – metadata-only report.</b></p>'}<div><div class="score">${sus.index}<span style="font-size:16px;color:#555"> / 100 · ${esc(sus.label)}</span></div><p>Suspicion index – a weighted triage score, <b>not</b> a probability of forgery.</p>
+<table><tr><th>File</th><td>${esc(d.file.name)}</td></tr><tr><th>Format</th><td>${esc(d.file.detectedFormat)} · ${it.noPixels ? 'not decodable' : d.file.width + '×' + d.file.height} · ${esc(FX.fmtBytes(d.file.size))}</td></tr>${d.file.decodedWith ? `<tr><th>Decoded with</th><td>${esc(d.file.decodedWith)}</td></tr>` : ''}<tr><th>MD5</th><td class="mono">${d.file.md5}</td></tr><tr><th>SHA-256</th><td class="mono">${d.file.sha256}</td></tr>
 ${d.case.caseId ? `<tr><th>Case ID</th><td>${esc(d.case.caseId)}</td></tr>` : ''}${d.case.examiner ? `<tr><th>Examiner</th><td>${esc(d.case.examiner)}</td></tr>` : ''}</table></div></div>
 ${d.case.notes ? `<h2>Examiner notes</h2><p style="white-space:pre-wrap">${esc(d.case.notes)}</p>` : ''}${sections}
 ${exifRows ? `<h2>EXIF metadata</h2><table>${exifRows}</table>` : ''}

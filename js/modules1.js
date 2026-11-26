@@ -84,8 +84,8 @@
   const first = (v) => (Array.isArray(v) ? v[0] : v);
 
   async function thumbnailCheck(it) {
-    const t = it.info.exif && it.info.exif.thumbnail;
-    if (!t) return null;
+    const t = (it.info.exif && it.info.exif.thumbnail) || (it.info.psd && it.info.psd.thumbnail);
+    if (!t || it.noPixels) return null;
     try {
       const bmp = await createImageBitmap(new Blob([new Uint8Array(it.buf, t.offset, t.length)], { type: 'image/jpeg' }));
       const tw = bmp.width, th = bmp.height;
@@ -109,12 +109,24 @@
   }
 
   def({
-    key: 'metadata', title: 'Metadata & File Structure', icon: '🧾', weight: 0.9, hard: true, auto: true,
+    key: 'metadata', title: 'Metadata & File Structure', icon: '🧾', weight: 0.9, hard: true, auto: true, pixels: false,
     desc: 'Real EXIF/XMP/ICC parsing, container structure, hidden trailing data, editing-software and AI-provenance traces.',
     async run(it) {
       const info = it.info, f = [];
       const exif = info.exif;
       for (const w of info.warnings) f.push({ sev: /truncat|extends past|No End|No IEND|No GIF/i.test(w) ? 1 : 2, text: w });
+      if (it.noPixels) f.push({ sev: 0, text: `Pixels could not be decoded: ${it.decodeError} Only structure, metadata and hashes were analysed.` });
+      if (it.dec && it.dec.preview) f.push({ sev: 0, text: `Pixel tests use the embedded preview (${it.w}×${it.h}, ${it.dec.codec}), not the full-resolution main image data.` });
+      if (it.dec && it.dec.partial) f.push({ sev: 1, text: 'Image could only be partially decoded (damaged or truncated file).' });
+      if (it.dec && it.dec.note && !it.dec.preview && !it.dec.partial) f.push({ sev: 0, text: it.dec.note });
+      if (info.raw) f.push({ sev: 0, text: `Camera RAW container: ${info.raw}.` });
+      if (info.svg) {
+        const sv = info.svg;
+        if (sv.script || sv.handlers || sv.foreign) f.push({ sev: 2, text: `SVG contains active content (${[sv.script && '<script>', sv.handlers && sv.handlers + ' event handler(s)', sv.foreign && '<foreignObject>'].filter(Boolean).join(', ')}). It can run code when opened directly in a browser – a common phishing/XSS vector. (Not executed here.)` });
+        if (sv.external) f.push({ sev: 1, text: `SVG references ${sv.external} external or javascript: URL(s) – opening it can contact other servers.` });
+        if (sv.embeddedImages) f.push({ sev: 0, text: `SVG embeds ${sv.embeddedImages} raster image(s) as data URLs.` });
+      }
+      if (info.psd && info.psd.layers) f.push({ sev: 0, text: `Photoshop document with ${info.psd.layers} layer(s) – the file itself is an editing project; the analysed pixels are the merged composite.` });
       if (info.trailing && info.trailing.length > 0) {
         const kind = info.trailing.kind;
         if (info.trailing.benign) f.push({ sev: 0, text: `${FX.fmtBytes(info.trailing.length)} after the image end marker: ${info.trailing.benign}.` });
@@ -139,9 +151,9 @@
         if (dto && dtd && Math.abs(dtd.ms - dto.ms) > 60000) f.push({ sev: 1, text: 'DateTimeDigitized and DateTimeOriginal differ.' });
         if (dto && dto.ms > Date.now() + 864e5) f.push({ sev: 2, text: `Capture date ${exif.flat.DateTimeOriginal} is in the future.` });
         const px = first(rawTag(info, 'PixelXDimension')), py = first(rawTag(info, 'PixelYDimension'));
-        if (px && py && !((px === it.w && py === it.h) || (px === it.h && py === it.w))) f.push({ sev: 2, text: `EXIF pixel dimensions (${px}×${py}) do not match the real image size (${it.w}×${it.h}) – resized or cropped after capture.` });
+        if (px && py && it.w && !it.dec?.preview && !((px === it.w && py === it.h) || (px === it.h && py === it.w))) f.push({ sev: 2, text: `EXIF pixel dimensions (${px}×${py}) do not match the real image size (${it.w}×${it.h}) – resized or cropped after capture.` });
         const make = exif.flat.Make;
-        if (make && info.qualityInfo && info.qualityInfo.luma && info.qualityInfo.luma.exact && !info.jpeg.photoshop)
+        if (make && info.format === 'JPEG' && info.qualityInfo && info.qualityInfo.luma && info.qualityInfo.luma.exact && !info.jpeg.photoshop)
           f.push({ sev: 1, text: `Camera EXIF (${make}) but the JPEG uses standard libjpeg (IJG) quantisation tables at quality ${info.qualityInfo.luma.quality}. Camera files normally use vendor tables – the image was probably re-saved by software.` });
         const th = await thumbnailCheck(it);
         it.d.thumb = th;
@@ -160,7 +172,12 @@
       const j = info.jpeg, p = info.png;
       nodes.push(U.card('File', U.kv([
         ['Name', it.file.name], ['Real format', info.format + (info.declaredType ? ` (declared ${info.declaredType})` : '')],
-        ['Size', `${FX.fmtBytes(info.size)} (${info.size.toLocaleString()} bytes)`], ['Dimensions', `${it.w} × ${it.h} px · ${(it.w * it.h / 1e6).toFixed(2)} MP`],
+        ['Size', `${FX.fmtBytes(info.size)} (${info.size.toLocaleString()} bytes)`], ['Dimensions', it.noPixels ? 'not decodable' : `${it.w} × ${it.h} px · ${(it.w * it.h / 1e6).toFixed(2)} MP`],
+        info.raw && ['RAW container', info.raw], it.dec && ['Decoded with', it.dec.codec], it.noPixels && ['Decode error', it.decodeError],
+        info.psd && ['Photoshop', `${info.psd.width}×${info.psd.height}, ${info.psd.channels} channel(s), ${info.psd.depth}-bit, mode ${info.psd.mode}${info.psd.layers ? ', ' + info.psd.layers + ' layer(s)' : ''}, ${info.psd.resources.length} image resources`],
+        info.svg && ['SVG', `${info.svg.width || '?'}×${info.svg.height || '?'}${info.svg.viewBox ? ' · viewBox ' + info.svg.viewBox : ''} · script: ${info.svg.script ? 'YES' : 'no'} · event handlers: ${info.svg.handlers}`],
+        info.ico && ['Icon entries', `${info.ico.entries}: ${info.ico.sizes.join(', ')}`], info.tga && ['TGA', `type ${info.tga.type}, ${info.tga.bpp}-bit${info.tga.software ? ' · ' + info.tga.software : ''}${info.tga.id ? ' · id "' + info.tga.id + '"' : ''}`],
+        info.pnm && info.pnm.comments.length && ['PNM comments', info.pnm.comments.join(' | ')], info.hdrHeader && ['HDR header', info.hdrHeader.replace(/\n/g, ' | ')], info.exrAttrs && ['EXR attributes', info.exrAttrs.join(', ')],
         ['Last modified (filesystem)', new Date(it.file.lastModified).toLocaleString()],
         ['MD5', it.hashes.md5, { copy: true, mono: true }], ['SHA-256', it.hashes.sha256, { copy: true, mono: true }],
         j && ['JPEG type', `${j.progressive ? 'Progressive' : 'Baseline'} · ${j.sof ? j.sof.precision + '-bit · ' + j.sof.subsampling : ''} · ${j.scans} scan(s)${j.restart ? ' · restart interval ' + j.restart : ''}`],
@@ -277,12 +294,16 @@
       const rc = await FX.recompressJPEG(n.img, P.q);
       const base = rc.flat;
       const r = FX.elaCompute(base, rc.img);
-      it.d.ela = { r, base, native: n, q: P.q, bytes: rc.bytes };
+      // ELA compares JPEG error levels: on a file that is not JPEG and shows no trace of earlier JPEG compression,
+      // differences only reflect content, so findings are reported as notes and not used as splicing evidence
+      const g0 = FX.toGray(n.img), noJpegHistory = it.info.format !== 'JPEG' && !FX.isLossy(it.info) && !FX.blockiness(g0, n.img.width, n.img.height).present;
+      it.d.ela = { r, base, native: n, q: P.q, bytes: rc.bytes, capped: noJpegHistory };
       const f = [];
       // only a LOCALISED group of high-error tiles is evidence; error that is uneven everywhere is a property of the content
       if (r.outlierFrac > 0.12) f.push({ sev: 0, text: `Error level varies strongly across large parts of the image (${(r.outlierFrac * 100).toFixed(0)}% of tiles) – typical of screenshots, graphics, text or mixed content; not localised evidence.` });
       else if (r.cluster >= 6) f.push({ sev: 2, text: `A connected area of ${r.cluster} tiles shows error levels far above comparable texture elsewhere – a region with a different compression history, e.g. pasted or retouched.` });
       else if (r.cluster >= 3) f.push({ sev: 1, text: `${r.cluster} neighbouring tiles have unusually high error level compared with the rest of the image.` });
+      if (noJpegHistory) f.forEach((x) => { if (x.sev) { x.sev = 0; x.text += ' (This file has no JPEG history, so ELA differences reflect content, not editing.)'; } });
       if (it.info.format !== 'JPEG') f.push({ sev: 0, text: `ELA is designed for JPEG files; this ${it.info.format} only reveals prior JPEG history, if any.` });
       return finish(f, 'Error levels are uniform across the image.', { quality: P.q, mean: r.mean, std: r.std, p99: r.p99, outlierTiles: r.outliers.length, largestCluster: r.cluster });
     },

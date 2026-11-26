@@ -206,3 +206,7 @@ dialog.lb { width: 96vw; max-width: 96vw; height: 92vh; } dialog.lb[open] { disp
 @media (max-width: 600px) { .summary-bar { grid-template-columns: minmax(0, 1fr); } .grid { grid-template-columns: minmax(0, 1fr); } .app { padding: 12px 12px 24px; } .topbar { padding: 8px 12px; } .tag { display: none; } .hero { padding: 20px; } .hero h2 { font-size: 26px; } .card-body { padding: 12px; } .kv-row { grid-template-columns: 1fr; gap: 0; } .sb-name { font-size: 18px; } }
 @media (prefers-reduced-motion: reduce) { *, *::before, *::after { animation: none !important; transition: none !important; } }
 @media print { .topbar, .strip-wrap, .rail-wrap, #progress, .status, .foot, .panel-actions { display: none !important; } body { background: #fff; color: #000; } .bench { display: block; } }
+/* metadata-only items (pixels could not be decoded) */
+.sb-thumb.nopix { display: grid; place-items: center; cursor: default; border: 1px dashed var(--border); font: 600 13px/1 ui-monospace, monospace; color: var(--muted); padding-top: 0; }
+.nopix-box { border: 1px dashed var(--border); border-radius: 8px; padding: 16px; color: var(--muted); }
+.nopix-box strong { color: var(--text); display: block; margin-bottom: 6px; }

@@ -77,5 +77,12 @@ open(p, 'wb').write(prim[:2] + seg + prim[2:] + sec)
 p = os.path.join(OUT, 'trap_motionphoto.jpg'); base.save(p, quality=90)
 subprocess.run(['exiftool', '-q', '-overwrite_original', '-XMP-GCamera:MicroVideo=1', '-XMP-GCamera:MicroVideoOffset=40', p])
 open(p, 'ab').write(b'\x00\x00\x00\x18ftypmp42\x00\x00\x00\x00mp42isom' + b'\x00' * 16)
+# noise inconsistencies in a noisy PNG (needs corpus/clean.png from make_corpus.py, passed as argv[2])
+if len(sys.argv) > 2:
+    im = Image.open(sys.argv[2]).convert('RGB'); a = np.asarray(im).copy(); x, y, w, h = 500, 250, 300, 260
+    b = a.copy(); b[y:y + h, x:x + w] = np.asarray(im.filter(ImageFilter.GaussianBlur(1.3)))[y:y + h, x:x + w]
+    Image.fromarray(b).save(os.path.join(OUT, 'pos_noise_denoised.png')); truth['pos_noise_denoised.png'] = {'module': 'noise', 'rects': [[x, y, w, h]]}
+    c = a.astype(np.float32); c[y:y + h, x:x + w] += np.random.default_rng(3).normal(0, 6, (h, w, 3))
+    Image.fromarray(np.clip(c, 0, 255).astype(np.uint8)).save(os.path.join(OUT, 'pos_noise_extra.png')); truth['pos_noise_extra.png'] = {'module': 'noise', 'rects': [[x, y, w, h]]}
 json.dump(truth, open(os.path.join(OUT, 'truth.json'), 'w'), indent=1)
 print('done')

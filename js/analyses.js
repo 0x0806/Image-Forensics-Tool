@@ -638,6 +638,10 @@
       }
       const ref = Math.sqrt(vr) * B * B;
       if (Math.min(sx, sy, sd) < 0.35 * ref) continue;
+      // fine texture: smooth shading (renders, skies without noise) matches along its contours everywhere
+      let lap = 0;
+      for (let j = 1; j < B - 1; j++) for (let i = 1; i < B - 1; i++) { const k = j * B + i; lap += Math.abs(4 * blk[k] - blk[k - 1] - blk[k + 1] - blk[k - B] - blk[k + B]); }
+      if (lap / ((B - 2) * (B - 2)) < 1.2) continue;
       FX.dct2(blk, C, B, out, tmp);
       let nrm = 0;
       for (let k = 0; k < nf; k++) { const v = out[idx[k]]; F[nb * nf + k] = v; nrm += v * v; }
@@ -645,7 +649,8 @@
     }
     const px = PX.subarray(0, nb), py = PY.subarray(0, nb), feats = F, norms = NR;
     const order = new Uint32Array(nb);
-    const shifts = new Map(), pairs = [], seenPair = new Set();
+    const shifts = new Map(), pairs = [], seenPair = new Set(), MAX_PAIRS = 250000;
+    let saturated = false;
     // fine pass finds exact clones (incl. cloned sensor noise); two coarse offset passes find recompressed/resampled ones
     for (const [STEP, off] of [[1, 0], [6, 0], [6, 0.5]]) {
       const q = new Int16Array(nb * nf);
@@ -664,7 +669,9 @@
           if (dist > T || dist > REL * Math.max(norms[a], norms[b])) continue;
           let s = a, t = b;
           if (dx < 0 || (dx === 0 && dy < 0)) { dx = -dx; dy = -dy; s = b; t = a; }
-          const pk = s * nb + t; if (seenPair.has(pk)) continue; seenPair.add(pk);
+          const pk = s * nb + t; if (seenPair.has(pk)) continue;
+          if (pairs.length >= MAX_PAIRS) { saturated = true; break; }
+          seenPair.add(pk);
           const key = dx + ',' + dy;
           let e = shifts.get(key);
           if (!e) shifts.set(key, (e = { dx, dy, count: 0 }));
@@ -686,18 +693,22 @@
       clusters.push(c);
     }
     const minCount = opts.minCount || Math.max(16, Math.round(nb * 0.0012));
+    clusters.sort((a, b) => b.count - a.count);
     // spatial verification: connected region of matched source blocks per cluster (block-grid resolution)
     const cell = Math.max(stride, 2), cw = Math.ceil(w / cell), ch = Math.ceil(h / cell);
     const minRegion = opts.minRegion || Math.max(3 * B * 3 * B, 0.0004 * w * h);
     const keep = [];
-    for (const c of clusters) {
-      if (c.count < minCount) continue;
-      const occ = new Uint8Array(cw * ch);
-      for (const p of pairs) if (clusterOf.get(p[2] + ',' + p[3]) === c) {
+    // group pairs by cluster once (O(pairs)); verify only the strongest clusters
+    const byCluster = new Map();
+    for (const p of pairs) { const c = clusterOf.get(p[2] + ',' + p[3]); if (c.count < minCount) continue; let l = byCluster.get(c); if (!l) byCluster.set(c, (l = [])); l.push(p); }
+    const occ = new Uint8Array(cw * ch), seen = new Uint8Array(cw * ch);
+    for (const c of clusters.filter((x) => x.count >= minCount).slice(0, 40)) {
+      occ.fill(0); seen.fill(0);
+      for (const p of byCluster.get(c) || []) {
         for (let j = 0; j < B; j += cell) for (let i = 0; i < B; i += cell) { const gx = ((px[p[0]] + i) / cell) | 0, gy = ((py[p[0]] + j) / cell) | 0; occ[gy * cw + gx] = 1; }
       }
       // largest 4-connected component area (pixels)
-      const seen = new Uint8Array(cw * ch); let best = 0, bb = null;
+      let best = 0, bb = null;
       for (let i0 = 0; i0 < occ.length; i0++) {
         if (!occ[i0] || seen[i0]) continue;
         let area = 0, x0 = 1e9, y0 = 1e9, x1 = -1, y1 = -1; const st = [i0]; seen[i0] = 1;
@@ -723,7 +734,7 @@
     for (let i = 0; i < mask.length; i++) if (mask[i]) cov++;
     const top = keep[0] || clusters[0] || null;
     return { blocks: nb, B, stride, pairs: pairs.length, shifts: keep.map((c) => ({ dx: c.dx, dy: c.dy, count: c.count, region: c.region, bbox: c.bbox })), topShift: top && { dx: top.dx, dy: top.dy, count: top.count, region: top.region },
-      matches, mask, coverage: cov / (w * h), w, h, minCount, minRegion };
+      matches, mask, coverage: cov / (w * h), w, h, minCount, minRegion, saturated };
   };
 
   /* ============ Frequency domain / synthetic-image cues ============ */

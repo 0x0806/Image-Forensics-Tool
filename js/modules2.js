@@ -5,12 +5,10 @@
   const def = (m) => { FX.modules.push(m); return m; };
   const note = (n) => (n.cropped ? h('p', { class: 'note' }, `ℹ Analysed the central ${n.img.width}×${n.img.height} px region at native resolution (image is ${n.fullW}×${n.fullH}).`) : null);
 
+  /** Decode any supported file (same chain as the main loader) into a canvas. */
   async function bitmapFromFile(file) {
-    const bmp = await createImageBitmap(file);
-    const c = document.createElement('canvas'); c.width = bmp.width; c.height = bmp.height;
-    c.getContext('2d', { willReadFrequently: true }).drawImage(bmp, 0, 0);
-    bmp.close && bmp.close();
-    return c;
+    const buf = await file.arrayBuffer();
+    return (await FX.decodeImage(buf, await FX.parseFile(buf, file), file)).canvas;
   }
   FX.bitmapFromFile = bitmapFromFile;
 
@@ -113,13 +111,16 @@
         const u = (gx + 0.5) / GX, v = (gy + 0.5) / GY, cues = {};
         let p = nat(u, v, nz.native);
         if (p) { const tx = Math.min(nz.r.gw - 1, Math.floor(p[0] / nz.r.T)), ty = Math.min(nz.r.gh - 1, Math.floor(p[1] / nz.r.T)), i = ty * nz.r.gw + tx; if (nz.r.tileValid[i] && nz.r.sigma >= 0.3) cues.noise = ev(nz.r.tileZ[i]); }
-        p = nat(u, v, el.native);
+        p = el.capped ? null : nat(u, v, el.native);
         if (p) { const tx = Math.min(el.r.gw - 1, Math.floor(p[0] / el.r.tile)), ty = Math.min(el.r.gh - 1, Math.floor(p[1] / el.r.tile)); cues.ela = ev(Math.max(0, el.r.tileZ[ty * el.r.gw + tx])); }
         if (cp.bm) { p = nat(u, v, cp.native); if (p) { const tx = Math.min(cp.bm.gw - 1, Math.floor(p[0] / cp.bm.T)), ty = Math.min(cp.bm.gh - 1, Math.floor(p[1] / cp.bm.T)), t = cp.bm.tiles[ty * cp.bm.gw + tx]; if (t && t.ok) cues.grid = t.mismatch ? 1 : 0; } }
         { const t = ed.tiles[Math.min(ed.gh - 1, Math.floor(v * ed.gh)) * ed.gw + Math.min(ed.gw - 1, Math.floor(u * ed.gw))]; if (t && t.density > 0.005) cues.focus = ev(t.focusZ); }
         { const t = il.tiles[Math.min(il.gh - 1, Math.floor(v * il.gh)) * il.gw + Math.min(il.gw - 1, Math.floor(u * il.gw))]; if (t) cues.light = t.outlier ? 1 : t.castOutlier ? 0.7 : 0; }
         let prod = 1, count = 0;
         for (const k in cues) { prod *= 1 - cues[k] * 0.85; if (cues[k] > 0.5) count++; }
+        // focus and lighting differ legitimately between objects: agreement only counts with a compression/noise cue
+        const strong = ['noise', 'ela', 'grid'].some((k) => cues[k] > 0.5);
+        if (!strong) count = Math.min(count, 1);
         cells.push({ gx, gy, score: 1 - prod, cues, count });
       }
       const flagged = cells.filter((c) => c.count >= 2);
@@ -134,7 +135,8 @@
       }
       it.d.splice = { il, ed, cells, GX, GY, flagged, biggest, scaled: sc };
       const f = [];
-      if (biggest >= 3) f.push({ sev: 2, text: `A connected area of ${biggest} grid cells is flagged by two or more independent cues (noise, ELA, JPEG grid, focus, lighting).` });
+      if (biggest >= 5) f.push({ sev: 2, text: `A connected area of ${biggest} grid cells is flagged by two or more independent cues (noise, ELA, JPEG grid, focus, lighting).` });
+      else if (biggest >= 3) f.push({ sev: 1, text: `A small connected area of ${biggest} grid cells is flagged by two or more independent cues.` });
       else if (flagged.length >= 1) f.push({ sev: 0, text: `${flagged.length} isolated cell(s) are flagged by multiple cues (isolated hits are common in natural scenes).` });
       if (il.dirOutliers >= 3 && il.concentration > 0.3) f.push({ sev: 0, text: `${il.dirOutliers} regions have a dominant shading direction opposite to the rest of the scene (lighting inconsistency).` });
       if (ed.outliers >= 3) f.push({ sev: 0, text: `${ed.outliers} tiles have focus/sharpness that is inconsistent with the rest of the image.` });
@@ -181,6 +183,9 @@
   function isPeriodic(shifts) {
     if (shifts.length >= 6) return true; // genuine clones produce one or a few vectors; many = repeated content
     if (shifts.length < 3) return false;
+    // all vectors along one direction = stripes / linear pattern
+    const ang = shifts.map((v) => Math.atan2(v.dy, v.dx));
+    if (ang.every((a) => Math.abs(Math.sin(a - ang[0])) < 0.09)) return true;
     const s = shifts.slice().sort((a, b) => Math.hypot(a.dx, a.dy) - Math.hypot(b.dx, b.dy)), b0 = s[0];
     let mult = 0;
     for (const v of s.slice(1)) { const k = Math.round(Math.hypot(v.dx, v.dy) / Math.hypot(b0.dx, b0.dy)); if (k >= 2 && Math.abs(v.dx - k * b0.dx) <= 3 && Math.abs(v.dy - k * b0.dy) <= 3) mult++; }
@@ -193,7 +198,7 @@
       const P = S.params.cm;
       // work at native resolution up to the pixel budget; beyond that, box-downscale by an INTEGER factor
       // (arbitrary-ratio resampling destroys the exact sample correspondence a clone leaves behind)
-      const budget = S.settings.cmPixels || 2.2e6, f = Math.max(1, Math.ceil(Math.sqrt((it.w * it.h) / budget)));
+      const budget = S.settings.cmPixels || 4.2e6, f = Math.max(1, Math.ceil(Math.sqrt((it.w * it.h) / budget)));
       const ds = FX.grayBoxDown(it, f);
       await FX.tick();
       const B = P.block;
@@ -203,7 +208,8 @@
       it.d.copymove = { r, scaled: sc, params: Object.assign({}, P), periodic };
       const f_ = [];
       const top = r.shifts[0];
-      if (r.shifts.length && periodic) f_.push({ sev: 0, text: `Matching blocks repeat along a regular step (${r.shifts.slice(0, 3).map((s_) => s_.dx * f + ',' + s_.dy * f).join(' / ')} px) – a repeating pattern such as text lines, tiles or a grid, not a clone.` });
+      if (r.shifts.length && periodic) f_.push({ sev: 0, text: `Duplicated blocks appear at ${r.shifts.length} different displacements (e.g. ${r.shifts.slice(0, 3).map((s_) => s_.dx * f + ',' + s_.dy * f).join(' / ')} px) – repeated content such as text, tiles or a pattern, not a single clone.` });
+      else if (r.shifts.length && ds.w * ds.h < 120000) f_.push({ sev: 1, text: `Duplicated blocks found (shift ${top.dx * f}, ${top.dy * f} px), but the image is too small (${ds.w}×${ds.h}) to tell cloning from repeated icon/graphic elements.` });
       else if (r.shifts.length && r.coverage >= 0.02 && r.shifts.length <= 4) f_.push({ sev: 3, text: `${(r.coverage * 100).toFixed(1)}% of the image is covered by duplicated regions sharing ${r.shifts.length} consistent displacement vector(s) (main shift ${top.dx * f}, ${top.dy * f} px) – strong evidence of copy-move cloning.` });
       else if (r.shifts.length && r.coverage >= 0.003) f_.push({ sev: 2, text: `A duplicated region was found (${(r.coverage * 100).toFixed(2)}% of the area) with a consistent displacement of ${top.dx * f}, ${top.dy * f} px.` });
       else if (r.shifts.length) f_.push({ sev: 1, text: `A small duplicated area was found (shift ${top.dx * f}, ${top.dy * f} px) – could be cloning or a repeating texture.` });
@@ -326,11 +332,17 @@
           h('div', { class: 'charts2' }, U.overlay(ca, cbb, 'Wipe: this image ⟷ other image', { mode: 'wipe', value: 50 }), U.figure(dm, 'Absolute difference (heat)')));
       };
       const fileIn = h('input', { type: 'file', accept: 'image/*', 'aria-label': 'Image to compare with' });
-      fileIn.addEventListener('change', async () => { if (fileIn.files[0]) { try { await compareWith(await bitmapFromFile(fileIn.files[0]), fileIn.files[0].name); } catch (e) { out.replaceChildren(h('p', { class: 'bad', text: 'Could not read image: ' + e.message })); } } });
-      const others = S.items.filter((o) => o !== it);
-      const sel = others.length ? U.select('…or an image from the queue', [['', 'Select…']].concat(others.map((o) => [o.id, o.file.name])), '', (v) => { const o = S.items.find((x) => String(x.id) === v); if (o) compareWith(o.canvas, o.file.name); }) : null;
-      // near duplicates
-      const near = others.filter((o) => o.d.similarity && o.d.similarity.hashes).map((o) => ({ o, d: FX.hamming(hs.pHash, o.d.similarity.hashes.pHash) })).sort((a, b) => a.d - b.d);
+      fileIn.addEventListener('change', async () => { if (fileIn.files[0]) { try { const fb = fileIn.files[0], buf = await fb.arrayBuffer(); await compareWith((await FX.decodeImage(buf, await FX.parseFile(buf, fb), fb)).canvas, fb.name); } catch (e) { out.replaceChildren(h('p', { class: 'bad', text: 'Could not read image: ' + e.message })); } } });
+      const others = S.items.filter((o) => o !== it && o.status === 'ready' && !o.noPixels);
+      // non-current items have released their pixels: decode them again on demand
+      const canvasOf = async (o) => o.canvas || (await FX.decodeImage(o.buf, o.info, o.file)).canvas;
+      const sel = others.length ? U.select('…or an image from the queue', [['', 'Select…']].concat(others.map((o) => [o.id, o.file.name])), '', async (v) => {
+        const o = S.items.find((x) => String(x.id) === v); if (!o) return;
+        out.replaceChildren(U.spinner('Decoding ' + o.file.name + '…'));
+        try { await compareWith(await canvasOf(o), o.file.name); } catch (e) { out.replaceChildren(h('p', { class: 'bad', text: 'Could not compare: ' + e.message })); }
+      }) : null;
+      // near duplicates (quick pHash is kept for every loaded image)
+      const near = others.filter((o) => o.quick && o.quick.pHash).map((o) => ({ o, d: FX.hamming(hs.pHash, o.quick.pHash) })).sort((a, b) => a.d - b.d);
       const q = encodeURIComponent(it.file.name);
       root.append(h('div', { class: 'grid' },
         U.card('Perceptual hashes', [U.kv([['aHash (average)', hs.aHash, { copy: true, mono: true }], ['dHash (gradient)', hs.dHash, { copy: true, mono: true }], ['pHash (DCT)', hs.pHash, { copy: true, mono: true }], ['SHA-256 (exact file)', it.hashes.sha256, { copy: true, mono: true }]]),
