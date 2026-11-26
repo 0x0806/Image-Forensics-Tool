@@ -23,12 +23,13 @@
       const r = FX.noiseAnalysis(n.img);
       it.d.noise = { r, native: n };
       const f = [];
-      if (r.outliers.length >= 3 && r.outlierFrac > 0.06) f.push({ sev: 2, text: `${r.outliers.length} regions (${(r.outlierFrac * 100).toFixed(1)}%) have a noise level inconsistent with the rest of the image – typical of pasted, retouched or denoised areas.` });
-      else if (r.outliers.length >= 2) f.push({ sev: 1, text: `${r.outliers.length} regions deviate in noise level from the rest of the image.` });
-      if (r.sigma < 0.8) f.push({ sev: 1, text: `Global noise is extremely low (σ ≈ ${r.sigma.toFixed(2)}): image may be heavily denoised/compressed, downscaled, rendered or AI-generated.` });
+      if (r.sigma < 0.3 || r.usableTiles < 12) f.push({ sev: 0, text: `Too little measurable noise (σ ≈ ${r.sigma.toFixed(2)}) or too few flat areas to compare regions reliably – typical for screenshots, graphics and heavily compressed or smoothed images.` });
+      else if (r.cluster >= 6) f.push({ sev: 2, text: `A connected area of ${r.cluster} tiles has a noise level clearly different from comparable areas of the same brightness – typical of pasted, retouched, blurred or denoised regions.` });
+      else if (r.cluster >= 4) f.push({ sev: 1, text: `${r.cluster} neighbouring tiles deviate in noise level from comparable areas of the image.` });
+      if (r.sigma < 0.5 && r.usableTiles >= 12) f.push({ sev: 0, text: `Global noise is very low (σ ≈ ${r.sigma.toFixed(2)}): heavily denoised/compressed, downscaled, rendered or AI-generated imagery all look like this.` });
       const ch = r.chSigma;
       if (Math.max(...ch) / Math.max(1e-6, Math.min(...ch)) > 2.5) f.push({ sev: 0, text: 'Noise level differs strongly between colour channels (typical for sensor noise in the blue channel or after colour processing).' });
-      return finish(f, 'Noise is uniform across the image.', { sigma: r.sigma, channelSigma: r.chSigma, medianTileSigma: r.medianSigma, outlierTiles: r.outliers.length });
+      return finish(f, 'Noise is consistent across the image.', { sigma: r.sigma, channelSigma: r.chSigma, medianTileSigma: r.medianSigma, outlierTiles: r.outliers.length, largestCluster: r.cluster });
     },
     render(it, root) {
       const { r, native } = it.d.noise;
@@ -42,10 +43,11 @@
       }
       x.strokeStyle = '#00e5ff'; x.lineWidth = Math.max(2, w / 400);
       r.outliers.forEach((o) => x.strokeRect(o.tx * r.T + 1, o.ty * r.T + 1, r.T - 2, r.T - 2));
+      x.strokeStyle = '#ffe600'; r.clusterTiles.forEach(([tx, ty]) => x.strokeRect(tx * r.T + 3, ty * r.T + 3, r.T - 6, r.T - 6));
       root.append(h('div', { class: 'grid' },
-        U.card('Findings', U.findings(it.res.noise.findings, 'Noise is uniform across the image.')),
-        U.card('Local noise map', [note(native), U.overlay(base, top, 'Noise level per tile (bright = noisier) · cyan outline = inconsistent', { mode: 'opacity', value: 75 })], { class: 'wide' }),
-        U.card('Noise statistics', U.kv([['Global σ (luma)', r.sigma.toFixed(3)], ['σ red / green / blue', r.chSigma.map((v) => v.toFixed(2)).join(' / ')], ['Median tile σ', r.medianSigma.toFixed(3)], ['Tile size', r.T + ' px'], ['Inconsistent tiles', `${r.outliers.length} / ${r.gw * r.gh}`]])),
+        U.card('Findings', U.findings(it.res.noise.findings, 'Noise is consistent across the image.')),
+        U.card('Local noise map', [note(native), U.overlay(base, top, 'Noise level per tile (bright = noisier) · cyan = outlier tile · yellow = largest connected group', { mode: 'opacity', value: 75 })], { class: 'wide' }),
+        U.card('Noise statistics', U.kv([['Global σ (luma)', r.sigma.toFixed(3)], ['σ red / green / blue', r.chSigma.map((v) => v.toFixed(2)).join(' / ')], ['Median tile σ', r.medianSigma.toFixed(3)], ['Tile size', r.T + ' px'], ['Outlier tiles', `${r.outliers.length} / ${r.usableTiles} usable`], ['Largest connected group', r.cluster + ' tiles']])),
         prnuCard(it)));
     },
   });
@@ -110,10 +112,10 @@
       for (let gy = 0; gy < GY; gy++) for (let gx = 0; gx < GX; gx++) {
         const u = (gx + 0.5) / GX, v = (gy + 0.5) / GY, cues = {};
         let p = nat(u, v, nz.native);
-        if (p) { const tx = Math.min(nz.r.gw - 1, Math.floor(p[0] / nz.r.T)), ty = Math.min(nz.r.gh - 1, Math.floor(p[1] / nz.r.T)), i = ty * nz.r.gw + tx; if (nz.r.tileValid[i]) cues.noise = ev(nz.r.tileZ[i]); }
+        if (p) { const tx = Math.min(nz.r.gw - 1, Math.floor(p[0] / nz.r.T)), ty = Math.min(nz.r.gh - 1, Math.floor(p[1] / nz.r.T)), i = ty * nz.r.gw + tx; if (nz.r.tileValid[i] && nz.r.sigma >= 0.3) cues.noise = ev(nz.r.tileZ[i]); }
         p = nat(u, v, el.native);
         if (p) { const tx = Math.min(el.r.gw - 1, Math.floor(p[0] / el.r.tile)), ty = Math.min(el.r.gh - 1, Math.floor(p[1] / el.r.tile)); cues.ela = ev(Math.max(0, el.r.tileZ[ty * el.r.gw + tx])); }
-        if (cp.bm) { p = nat(u, v, cp.native); if (p) { const tx = Math.min(cp.bm.gw - 1, Math.floor(p[0] / cp.bm.T)), ty = Math.min(cp.bm.gh - 1, Math.floor(p[1] / cp.bm.T)), t = cp.bm.tiles[ty * cp.bm.gw + tx]; if (t && t.ok) cues.grid = t.key !== cp.bm.dominant ? 1 : 0; } }
+        if (cp.bm) { p = nat(u, v, cp.native); if (p) { const tx = Math.min(cp.bm.gw - 1, Math.floor(p[0] / cp.bm.T)), ty = Math.min(cp.bm.gh - 1, Math.floor(p[1] / cp.bm.T)), t = cp.bm.tiles[ty * cp.bm.gw + tx]; if (t && t.ok) cues.grid = t.mismatch ? 1 : 0; } }
         { const t = ed.tiles[Math.min(ed.gh - 1, Math.floor(v * ed.gh)) * ed.gw + Math.min(ed.gw - 1, Math.floor(u * ed.gw))]; if (t && t.density > 0.005) cues.focus = ev(t.focusZ); }
         { const t = il.tiles[Math.min(il.gh - 1, Math.floor(v * il.gh)) * il.gw + Math.min(il.gw - 1, Math.floor(u * il.gw))]; if (t) cues.light = t.outlier ? 1 : t.castOutlier ? 0.7 : 0; }
         let prod = 1, count = 0;
@@ -133,9 +135,9 @@
       it.d.splice = { il, ed, cells, GX, GY, flagged, biggest, scaled: sc };
       const f = [];
       if (biggest >= 3) f.push({ sev: 2, text: `A connected area of ${biggest} grid cells is flagged by two or more independent cues (noise, ELA, JPEG grid, focus, lighting).` });
-      else if (flagged.length >= 1) f.push({ sev: 1, text: `${flagged.length} isolated cell(s) are flagged by multiple cues.` });
-      if (il.dirOutliers >= 3 && il.concentration > 0.3) f.push({ sev: 1, text: `${il.dirOutliers} regions have a dominant shading direction opposite to the rest of the scene (lighting inconsistency).` });
-      if (ed.outliers >= 3) f.push({ sev: 1, text: `${ed.outliers} tiles have focus/sharpness that is inconsistent with the rest of the image.` });
+      else if (flagged.length >= 1) f.push({ sev: 0, text: `${flagged.length} isolated cell(s) are flagged by multiple cues (isolated hits are common in natural scenes).` });
+      if (il.dirOutliers >= 3 && il.concentration > 0.3) f.push({ sev: 0, text: `${il.dirOutliers} regions have a dominant shading direction opposite to the rest of the scene (lighting inconsistency).` });
+      if (ed.outliers >= 3) f.push({ sev: 0, text: `${ed.outliers} tiles have focus/sharpness that is inconsistent with the rest of the image.` });
       return finish(f, 'No consistent local anomalies found.', { flaggedCells: flagged.length, largestCluster: biggest, lightingConsistency: il.consistency, edgeOutlierTiles: ed.outliers });
     },
     render(it, root) {
@@ -175,22 +177,37 @@
   });
 
   /* ================= COPY-MOVE ================= */
+  /** Several kept shifts that are integer multiples of the shortest one = periodic structure (text lines, tiles). */
+  function isPeriodic(shifts) {
+    if (shifts.length >= 6) return true; // genuine clones produce one or a few vectors; many = repeated content
+    if (shifts.length < 3) return false;
+    const s = shifts.slice().sort((a, b) => Math.hypot(a.dx, a.dy) - Math.hypot(b.dx, b.dy)), b0 = s[0];
+    let mult = 0;
+    for (const v of s.slice(1)) { const k = Math.round(Math.hypot(v.dx, v.dy) / Math.hypot(b0.dx, b0.dy)); if (k >= 2 && Math.abs(v.dx - k * b0.dx) <= 3 && Math.abs(v.dy - k * b0.dy) <= 3) mult++; }
+    return mult >= 2;
+  }
   def({
     key: 'copymove', title: 'Copy-Move Forgery', icon: '📋', weight: 0.8, hard: false, auto: true,
     desc: 'DCT block matching with lexicographic sorting and shift-vector voting. Finds cloned regions (translation only).',
     async run(it) {
-      const P = S.params.cm, sc = FX.getScaled(it, Math.min(S.settings.scaledMax, 800));
+      const P = S.params.cm;
+      // work at native resolution up to the pixel budget; beyond that, box-downscale by an INTEGER factor
+      // (arbitrary-ratio resampling destroys the exact sample correspondence a clone leaves behind)
+      const budget = S.settings.cmPixels || 2.2e6, f = Math.max(1, Math.ceil(Math.sqrt((it.w * it.h) / budget)));
+      const ds = FX.grayBoxDown(it, f);
       await FX.tick();
-      const B = P.block, stride = Math.max(1, Math.floor(B / 4));
-      const est = (((sc.w - B) / stride) + 1) * (((sc.h - B) / stride) + 1);
-      const minCount = Math.max(24, Math.round(est * 0.0012));
-      const r = FX.copyMove(FX.toGray(sc.img), sc.w, sc.h, { block: B, similarity: P.sim, minCount });
-      it.d.copymove = { r, scaled: sc, params: Object.assign({}, P) };
-      const f = [];
-      if (r.shifts.length && r.coverage >= 0.025) f.push({ sev: 3, text: `${(r.coverage * 100).toFixed(1)}% of the image is covered by duplicated blocks sharing ${r.shifts.length} consistent displacement vector(s) – strong evidence of copy-move cloning.` });
-      else if (r.shifts.length && r.coverage >= 0.004) f.push({ sev: 2, text: `Duplicated regions found (${(r.coverage * 100).toFixed(2)}% of the area) with a consistent displacement of ${r.topShift.dx},${r.topShift.dy} px.` });
-      else if (r.shifts.length) f.push({ sev: 1, text: 'Small duplicated areas found – may be repeating texture.' });
-      return finish(f, 'No cloned regions detected.', { blocks: r.blocks, shifts: r.shifts.slice(0, 5), coverage: r.coverage, block: B, similarity: P.sim });
+      const B = P.block;
+      const r = FX.copyMove(ds.plane, ds.w, ds.h, { block: B, similarity: P.sim });
+      const periodic = isPeriodic(r.shifts);
+      const sc = { w: ds.w, h: ds.h, scale: 1 / f, factor: f, plane: ds.plane };
+      it.d.copymove = { r, scaled: sc, params: Object.assign({}, P), periodic };
+      const f_ = [];
+      const top = r.shifts[0];
+      if (r.shifts.length && periodic) f_.push({ sev: 0, text: `Matching blocks repeat along a regular step (${r.shifts.slice(0, 3).map((s_) => s_.dx * f + ',' + s_.dy * f).join(' / ')} px) – a repeating pattern such as text lines, tiles or a grid, not a clone.` });
+      else if (r.shifts.length && r.coverage >= 0.02 && r.shifts.length <= 4) f_.push({ sev: 3, text: `${(r.coverage * 100).toFixed(1)}% of the image is covered by duplicated regions sharing ${r.shifts.length} consistent displacement vector(s) (main shift ${top.dx * f}, ${top.dy * f} px) – strong evidence of copy-move cloning.` });
+      else if (r.shifts.length && r.coverage >= 0.003) f_.push({ sev: 2, text: `A duplicated region was found (${(r.coverage * 100).toFixed(2)}% of the area) with a consistent displacement of ${top.dx * f}, ${top.dy * f} px.` });
+      else if (r.shifts.length) f_.push({ sev: 1, text: `A small duplicated area was found (shift ${top.dx * f}, ${top.dy * f} px) – could be cloning or a repeating texture.` });
+      return finish(f_, 'No cloned regions detected.', { blocks: r.blocks, shifts: r.shifts.slice(0, 5).map((s_) => ({ dx: s_.dx * f, dy: s_.dy * f, votes: s_.count, regionPx: Math.round(s_.region * f * f) })), coverage: r.coverage, block: B, similarity: P.sim, downscale: f, periodic });
     },
     controls(it, rerun) {
       const P = S.params.cm;
@@ -201,7 +218,9 @@
     },
     render(it, root) {
       const { r, scaled } = it.d.copymove;
-      const base = FX.imgToCanvas(scaled.img), top = document.createElement('canvas'); top.width = scaled.w; top.height = scaled.h;
+      const base = document.createElement('canvas'); base.width = scaled.w; base.height = scaled.h;
+      base.getContext('2d').drawImage(it.canvas, 0, 0, scaled.w, scaled.h);
+      const top = document.createElement('canvas'); top.width = scaled.w; top.height = scaled.h;
       const x = top.getContext('2d'), id = x.createImageData(scaled.w, scaled.h);
       for (let i = 0; i < r.mask.length; i++) { if (r.mask[i]) { id.data[i * 4] = r.mask[i] === 1 ? 255 : 30; id.data[i * 4 + 1] = r.mask[i] === 1 ? 45 : 140; id.data[i * 4 + 2] = r.mask[i] === 1 ? 60 : 255; id.data[i * 4 + 3] = 150; } }
       x.putImageData(id, 0, 0);
@@ -213,8 +232,8 @@
         U.card('Findings', U.findings(it.res.copymove.findings, 'No cloned regions detected.')),
         U.card('Match map', [U.overlay(base, top, 'Red = source · Blue = copy · Yellow = displacement', { mode: 'opacity', value: 85 }),
           h('p', { class: 'note' }, 'Detects translation-only clones. Rotated/scaled/flipped clones, and clones blurred beyond the similarity threshold, may escape. Repeating architecture, tiles and foliage cause legitimate matches.')], { class: 'wide' }),
-        U.card('Details', [U.kv([['Blocks compared', r.blocks.toLocaleString()], ['Candidate pairs', r.pairs.toLocaleString()], ['Coverage', (r.coverage * 100).toFixed(2) + '%'], ['Block / stride', `${r.B} px / ${r.stride} px`], ['Working size', `${scaled.w}×${scaled.h}`], ['Min. votes per vector', r.minCount]]),
-          r.shifts.length ? U.table(['Displacement (px, original scale)', 'Matching blocks'], r.shifts.sort((a, b) => b.count - a.count).slice(0, 8).map((s) => [`${Math.round(s.dx * inv)}, ${Math.round(s.dy * inv)}`, s.count])) : null])));
+        U.card('Details', [U.kv([['Blocks compared', r.blocks.toLocaleString()], ['Candidate pairs', r.pairs.toLocaleString()], ['Coverage', (r.coverage * 100).toFixed(2) + '%'], ['Block / stride', `${r.B} px / ${r.stride} px`], ['Working size', `${scaled.w}×${scaled.h}` + (scaled.factor > 1 ? ` (1/${scaled.factor} box-downscaled)` : ' (native)')], ['Min. votes per vector', r.minCount], ['Min. connected region', Math.round(r.minRegion) + ' px²']]),
+          r.shifts.length ? U.table(['Displacement (px, original scale)', 'Matching blocks', 'Connected region'], r.shifts.slice(0, 8).map((s) => [`${Math.round(s.dx * inv)}, ${Math.round(s.dy * inv)}`, s.count, Math.round(s.region * inv * inv).toLocaleString() + ' px²'])) : null])));
     },
   });
 
@@ -234,7 +253,7 @@
       if (sp.nonGridPeaks >= 4) { pts += 2; ev_.push({ label: 'Periodic spectral peaks', detail: `${sp.nonGridPeaks} strong narrow peaks outside the JPEG/2× grid (typical of transposed-convolution upsampling in GANs/diffusion decoders).`, pts: 2 }); }
       else if (sp.nonGridPeaks >= 2) { pts += 1; ev_.push({ label: 'Some periodic spectral peaks', detail: `${sp.nonGridPeaks} peaks outside the JPEG grid.`, pts: 1 }); }
       if (sp.slope < -3.8 || sp.slope > -1.0) { pts += 1; ev_.push({ label: 'Atypical spectral slope', detail: `Log-log slope ${sp.slope.toFixed(2)} (natural photos are usually −1.5 … −3.5).`, pts: 1 }); }
-      if (sigma < 0.7) { pts += 1; ev_.push({ label: 'Almost no sensor noise', detail: `σ = ${sigma.toFixed(2)}; real camera images carry measurable noise.`, pts: 1 }); }
+      if (sigma < 0.3 && nz.data.largestCluster !== undefined) { pts += 1; ev_.push({ label: 'Almost no sensor noise', detail: `σ = ${sigma.toFixed(2)}; real camera images carry measurable noise.`, pts: 1 }); }
       const hasCam = it.info.exif && (it.info.exif.flat.Make || it.info.exif.flat.Model);
       if (!hasCam) { pts += 0.5; ev_.push({ label: 'No camera identity in metadata', detail: 'Make/model absent (also true for any stripped image).', pts: 0.5 }); }
       if (aiMeta.length) ev_.unshift({ label: 'AI-generation marker in file', detail: aiMeta.map((a) => a.label).join(', '), pts: 99 });
@@ -243,7 +262,7 @@
       const f = [];
       if (aiMeta.length) f.push({ sev: 3, text: `File metadata names an AI generator: ${aiMeta.map((a) => a.label).join(', ')}.` });
       else if (pts >= 3.5) f.push({ sev: 2, text: 'Several statistical cues are consistent with synthetic imagery (periodic spectral peaks, atypical spectrum, absence of sensor noise).' });
-      else if (pts >= 1.5) f.push({ sev: 1, text: 'A few weak cues resemble synthetic or heavily processed imagery. Not conclusive.' });
+      else if (pts >= 2.5) f.push({ sev: 1, text: 'A few weak cues resemble synthetic or heavily processed imagery. Not conclusive.' });
       return finish(f, 'No spectral signs of synthetic generation.', { slope: sp.slope, nonGridPeaks: sp.nonGridPeaks, gridPeaks: sp.gridPeaks, hfFraction: sp.hfFraction, noiseSigma: sigma, score });
     },
     render(it, root) {

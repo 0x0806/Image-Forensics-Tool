@@ -33,6 +33,19 @@
     x.drawImage(it.canvas, 0, 0, w, hh);
     return (it.cache[key] = { img: x.getImageData(0, 0, w, hh), scale: sc, w, h: hh, canvas: c });
   };
+  /** Luma of the whole image, box-downscaled by an integer factor f, read in strips to bound memory. */
+  FX.grayBoxDown = function (it, f) {
+    const W = it.w, H = it.h, nw = Math.floor(W / f), nh = Math.floor(H / f), out = new Float32Array(nw * nh), k = 1 / (f * f);
+    const ctx = it.canvas.getContext('2d', { willReadFrequently: true }), rowsPer = Math.max(1, Math.floor(1048576 / Math.max(1, W * f))) * f;
+    for (let y0 = 0; y0 < nh * f; y0 += rowsPer) {
+      const hh = Math.min(rowsPer, nh * f - y0), d = ctx.getImageData(0, y0, W, hh).data;
+      for (let yy = 0; yy < hh; yy++) {
+        const oy = ((y0 + yy) / f) | 0, r = yy * W * 4;
+        for (let x = 0; x < nw * f; x++) { const j = r + x * 4; out[oy * nw + ((x / f) | 0)] += (0.299 * d[j] + 0.587 * d[j + 1] + 0.114 * d[j + 2]) * k; }
+      }
+    }
+    return { plane: out, w: nw, h: nh };
+  };
   FX.imgToCanvas = (img) => U.toCanvas(img, img.width, img.height);
   FX.flatten = function (img) {
     const out = new ImageData(img.width, img.height), d = img.data, o = out.data;
@@ -104,8 +117,12 @@
       for (const w of info.warnings) f.push({ sev: /truncat|extends past|No End|No IEND|No GIF/i.test(w) ? 1 : 2, text: w });
       if (info.trailing && info.trailing.length > 0) {
         const kind = info.trailing.kind;
-        const hard = /archive|executable|image|PDF|GZIP/.test(kind);
-        f.push({ sev: hard ? 3 : info.trailing.length > 32 ? 2 : 1, text: `${FX.fmtBytes(info.trailing.length)} of data appended after the image end marker (${kind}). Hidden/embedded payloads are commonly stored this way.` });
+        if (info.trailing.benign) f.push({ sev: 0, text: `${FX.fmtBytes(info.trailing.length)} after the image end marker: ${info.trailing.benign}.` });
+        else if (info.trailing.length <= 16 && /^[\x00\s]*$/.test(FX.ascii(new Uint8Array(it.buf), info.trailing.offset, info.trailing.length))) f.push({ sev: 0, text: `${info.trailing.length} padding byte(s) after the end marker (harmless).` });
+        else {
+          const hard = /archive|executable|image|PDF|GZIP|video/.test(kind);
+          f.push({ sev: hard ? 3 : info.trailing.length > 32 ? 2 : 1, text: `${FX.fmtBytes(info.trailing.length)} of data appended after the image end marker (${kind}). Hidden/embedded payloads are commonly stored this way.` });
+        }
       }
       for (const ind of info.indicators) {
         if (ind.kind === 'ai') f.push({ sev: 3, text: `AI-generation marker found in the file: ${ind.label}.` });
@@ -113,7 +130,7 @@
         else if (ind.kind === 'provenance') f.push({ sev: 0, text: `${ind.label} present – verify its signature with an official C2PA validator.` });
       }
       if (!exif) {
-        if (info.format === 'JPEG') f.push({ sev: 1, text: 'No EXIF block in a JPEG – metadata was stripped (social media, messaging apps, privacy tools or editors) or never existed.' });
+        if (info.format === 'JPEG') f.push({ sev: 0, text: 'No EXIF block – metadata was stripped (social media, messaging apps, privacy tools or editors) or never existed. Not evidence of editing on its own.' });
       } else {
         const sw = String(exif.flat.Software || ''), tools = EDIT_RE.exec(sw);
         if (tools && !info.indicators.some((i) => i.kind === 'edit' && i.label.toLowerCase().includes(tools[0].toLowerCase()))) f.push({ sev: 1, text: `EXIF Software tag names an editor: "${sw}".` });
@@ -130,7 +147,7 @@
         it.d.thumb = th;
         if (th && !th.error && (!th.aspectOk || th.distance > 18)) f.push({ sev: 2, text: `Embedded EXIF thumbnail does not match the main image (${th.aspectOk ? '' : 'aspect ratio differs, '}perceptual distance ${th.distance}/64). The picture was edited but the thumbnail was not regenerated.` });
         if (exif.gps) f.push({ sev: 0, text: `GPS location embedded: ${exif.gps.lat.toFixed(5)}, ${exif.gps.lon.toFixed(5)} (privacy-sensitive).` });
-        if (!exif.flat.Make && !exif.flat.Model && !dto && info.format === 'JPEG') f.push({ sev: 1, text: 'EXIF block exists but has no camera make/model or capture time.' });
+        if (!exif.flat.Make && !exif.flat.Model && !dto && info.format === 'JPEG') f.push({ sev: 0, text: 'EXIF block exists but has no camera make/model or capture time.' });
       }
       if (info.xmpSummary && info.xmpSummary.DerivedFrom) f.push({ sev: 1, text: 'XMP says this file was derived from another document (editing history).' });
       if (info.png && info.png.text.some((t) => /^(parameters|prompt|workflow|Dream|sd-metadata|Comment)$/i.test(t.keyword) && /steps|sampler|seed|cfg|prompt/i.test(t.text))) f.push({ sev: 3, text: 'PNG text chunks contain generation parameters (prompt / sampler / seed) typical of AI image generators.' });
@@ -262,10 +279,12 @@
       const r = FX.elaCompute(base, rc.img);
       it.d.ela = { r, base, native: n, q: P.q, bytes: rc.bytes };
       const f = [];
-      if (r.outliers.length >= 8 && r.outlierFrac > 0.10) f.push({ sev: 2, text: `${r.outliers.length} regions (${(r.outlierFrac * 100).toFixed(1)}% of tiles) show error levels far above the rest of the image after texture normalisation.` });
-      else if (r.outliers.length >= 6 && r.outlierFrac > 0.05) f.push({ sev: 1, text: `${r.outliers.length} tiles have unusually high error level compared with the rest of the image.` });
+      // only a LOCALISED group of high-error tiles is evidence; error that is uneven everywhere is a property of the content
+      if (r.outlierFrac > 0.12) f.push({ sev: 0, text: `Error level varies strongly across large parts of the image (${(r.outlierFrac * 100).toFixed(0)}% of tiles) – typical of screenshots, graphics, text or mixed content; not localised evidence.` });
+      else if (r.cluster >= 6) f.push({ sev: 2, text: `A connected area of ${r.cluster} tiles shows error levels far above comparable texture elsewhere – a region with a different compression history, e.g. pasted or retouched.` });
+      else if (r.cluster >= 3) f.push({ sev: 1, text: `${r.cluster} neighbouring tiles have unusually high error level compared with the rest of the image.` });
       if (it.info.format !== 'JPEG') f.push({ sev: 0, text: `ELA is designed for JPEG files; this ${it.info.format} only reveals prior JPEG history, if any.` });
-      return finish(f, 'Error levels are uniform across the image.', { quality: P.q, mean: r.mean, std: r.std, p99: r.p99, outlierTiles: r.outliers.length });
+      return finish(f, 'Error levels are uniform across the image.', { quality: P.q, mean: r.mean, std: r.std, p99: r.p99, outlierTiles: r.outliers.length, largestCluster: r.cluster });
     },
     controls(it, rerun) {
       const P = S.params.ela;
@@ -284,6 +303,7 @@
         if (P.mark) {
           const x = cEla.getContext('2d'); x.strokeStyle = '#ff2d55'; x.lineWidth = Math.max(2, r.w / 400);
           r.outliers.forEach((o) => x.strokeRect(o.tx * r.tile, o.ty * r.tile, r.tile, r.tile));
+          x.strokeStyle = '#ffe600'; r.clusterTiles.forEach(([tx, ty]) => x.strokeRect(tx * r.tile + 3, ty * r.tile + 3, r.tile - 6, r.tile - 6));
         }
         view.replaceChildren(U.overlay(FX.imgToCanvas(d.base), cEla, 'Original ⟷ ELA (drag to wipe)', { mode: 'wipe', value: 0 }));
         sc.textContent = scale.toFixed(1) + '×';
@@ -293,7 +313,7 @@
       const mode = U.select('Palette', [['gray', 'Grayscale'], ['heat', 'Heat map']], P.mode, (v) => { P.mode = v; draw(); });
       const mark = h('input', { type: 'checkbox', checked: !!P.mark }); mark.addEventListener('change', () => { P.mark = mark.checked; draw(); });
       meta.append(U.kv([['Re-save quality', d.q + '%'], ['Re-saved size', FX.fmtBytes(d.bytes)], ['Mean error', r.mean.toFixed(2)], ['Std dev', r.std.toFixed(2)], ['99th percentile', r.p99.toFixed(1)], ['Max', r.max.toFixed(0)],
-        ['Tile size', r.tile + ' px'], ['Outlier tiles', r.outliers.length + ' / ' + r.gw * r.gh]]));
+        ['Tile size', r.tile + ' px'], ['Outlier tiles', r.outliers.length + ' / ' + r.gw * r.gh], ['Largest connected group', r.cluster + ' tiles']]));
       draw();
       root.append(h('div', { class: 'grid' }, U.card('Findings', U.findings(it.res.ela.findings, 'Error levels are uniform across the image.')),
         U.card('ELA viewer', [h('div', { class: 'toolbar' }, scale.el, mode.el, h('label', { class: 'chk' }, mark, 'Outline suspicious tiles')), nativeNote(d.native), view], { class: 'wide' }),
@@ -312,8 +332,11 @@
       await FX.tick();
       const r = FX.stegoAnalysis(n.img);
       it.d.stego = { r, native: n };
-      const f = r.findings.slice();
-      if (it.info.format === 'JPEG') f.push({ sev: 0, text: 'JPEG files do not preserve LSBs of decoded pixels; pixel-domain LSB tests are weak here. DCT-domain tools (F5, OutGuess, jsteg) are not covered.' });
+      const lossy = FX.isLossy(it.info);
+      // LSB statistics are meaningless after lossy compression: keep them as notes, but a real file signature still counts
+      const f = r.findings.map((x) => (lossy && !/signature|printable/.test(x.text) ? { sev: 0, text: x.text + ' (Not meaningful for a lossy file – shown for completeness.)' } : x));
+      if (lossy) f.push({ sev: 0, text: `${it.info.format} is lossy, so pixel LSBs carry no embedded data; DCT-domain tools (F5, OutGuess, jsteg, Steghide) are not covered by these tests.` });
+      if (!r.enough) f.push({ sev: 0, text: 'Image is too small for reliable χ² / RS statistics.' });
       return finish(f, 'No LSB embedding signatures found.', { rsMax: r.rsMax, channels: r.channels.map((c) => ({ name: c.name, onesRatio: c.onesRatio, rs: c.rsEstimate, chiP: c.chiFull.p })), extract: { likelyHidden: r.extract.likelyHidden, magic: r.extract.magicType } });
     },
     render(it, root) {
@@ -344,6 +367,17 @@
   });
 
   /* ================= COMPRESSION ================= */
+  /** Expected grid phase of the last JPEG save in the decoded (orientation-corrected, cropped) pixels. */
+  function expectedGrid(it, n) {
+    const j = it.info.jpeg;
+    if (!j || !j.sof) return [0, 0];
+    const o = +first(rawTag(it.info, 'Orientation')) || 1, W = j.sof.width, H = j.sof.height;
+    // browsers apply EXIF orientation; mirrored axes start at the far edge of the stored image
+    const m = { 1: [0, 0], 2: [W % 8, 0], 3: [W % 8, H % 8], 4: [0, H % 8], 5: [0, 0], 6: [H % 8, 0], 7: [H % 8, W % 8], 8: [0, W % 8] }[o] || [0, 0];
+    const rotated = o >= 5 && it.w === H && it.h === W;
+    const e = o >= 5 && !rotated ? [0, 0] : m;
+    return [(e[0] - n.ox + 64) & 7, (e[1] - n.oy + 64) & 7];
+  }
   def({
     key: 'compression', title: 'Compression & JPEG History', icon: '🗜️', weight: 0.6, auto: true,
     desc: 'True quantisation-table quality, 8×8 grid phase, regional grid mismatch, double-quantisation test and JPEG ghosts.',
@@ -354,26 +388,32 @@
       const bm = FX.blockMap(gray, w, hh, 64);
       const qi = it.info.qualityInfo;
       let dq = null;
-      if (qi && qi.luma) { dq = FX.doubleQuant(gray, w, hh, qi.luma.natural, 0, 0); }
+      const exp0 = expectedGrid(it, n);
+      if (qi && qi.luma) { dq = FX.doubleQuant(gray, w, hh, qi.luma.natural, exp0[0], exp0[1]); }
       const rsm = FX.resamplingAnalysis(gray, w, hh);
       it.d.compression = { bl, bm, dq, rsm, native: n };
       const f = [];
-      const gridStrength = Math.min(bl.strengthX, bl.strengthY);
-      const jpegHistory = gridStrength > 1.12;
+      const gridStrength = bl.z;
+      const jpegHistory = bl.present;
+      // where the grid of the LAST save should be in the decoded pixels (browsers apply EXIF orientation)
+      const exp = expectedGrid(it, n);
+      it.d.compression.expected = exp;
+      const offOk = bl.offsetX === exp[0] && bl.offsetY === exp[1];
       if (it.info.format === 'JPEG') {
         if (qi && qi.luma) f.push({ sev: 0, text: `JPEG quantisation tables correspond to quality ≈ ${qi.luma.quality}${qi.luma.exact ? ' (exact libjpeg/IJG tables)' : ' (custom tables, RMS fit error ' + qi.luma.rms.toFixed(1) + ')'}.` });
         if (it.info.jpeg.qt[0] && Object.keys(it.info.jpeg.qt).length === 1 && it.info.jpeg.sof && it.info.jpeg.sof.comps.length >= 3) f.push({ sev: 0, text: 'Only one quantisation table for a colour image (unusual, simple encoder).' });
         if (dq && dq.usable && dq.score > 0.7) f.push({ sev: 1, text: `Double-quantisation periodicity detected (score ${dq.score.toFixed(2)}; single-compressed ≈ 0.3–0.45). The image appears to have been JPEG-compressed more than once.` });
-        if (bl.offsetX !== 0 && bl.offsetY !== 0 && jpegHistory) f.push({ sev: 1, text: `Dominant 8×8 grid is offset by (${bl.offsetX}, ${bl.offsetY}) px in the decoded pixels – an earlier JPEG grid survives, so the image was cropped/shifted before its last save.` });
-      } else {
-        if (jpegHistory) {
-          f.push({ sev: 1, text: `Decoded pixels show an 8×8 JPEG grid (strength ${gridStrength.toFixed(2)}) although the file is ${it.info.format}: the picture was JPEG-compressed earlier.` });
-          if (bl.offsetX !== 0 || bl.offsetY !== 0) f.push({ sev: 2, text: `The old JPEG grid is offset by (${bl.offsetX}, ${bl.offsetY}) px → cropped or shifted after being compressed.` });
-        }
+        if (jpegHistory && !offOk) f.push({ sev: 1, text: `The strongest 8×8 grid in the decoded pixels is at offset (${bl.offsetX}, ${bl.offsetY}) instead of (${exp[0]}, ${exp[1]}) – an earlier JPEG grid dominates, so the image was cropped or shifted before its last save.` });
+      } else if (jpegHistory) {
+        f.push({ sev: 1, text: `Decoded pixels show an 8×8 JPEG grid (z = ${gridStrength.toFixed(1)}) although the file is ${it.info.format}: the picture was JPEG-compressed earlier.` });
+        if (bl.offsetX !== 0 || bl.offsetY !== 0) f.push({ sev: 2, text: `The old JPEG grid is offset by (${bl.offsetX}, ${bl.offsetY}) px → cropped or shifted after being compressed.` });
       }
-      if (bm && bm.valid >= 12 && bm.mismatchFrac > 0.2 && (jpegHistory || it.info.format === 'JPEG')) f.push({ sev: 2, text: `${bm.mismatched.length} of ${bm.valid} grid-bearing tiles (${(bm.mismatchFrac * 100).toFixed(0)}%) have a different JPEG grid phase – content from another image may have been pasted in.` });
+      if (bm && jpegHistory && bm.cluster >= 3) {
+        const sev = bm.cluster >= 6 ? 2 : 1, ph = bm.clusterKey ? ` (phase ${bm.clusterKey})` : '';
+        f.push({ sev, text: `${bm.cluster} neighbouring ${bm.T} px tiles carry a JPEG grid at a different phase${ph} from the rest of the image – that area was probably compressed separately, e.g. pasted in from another picture.` });
+      }
       if (rsm.score > 15) f.push({ sev: 1, text: `Periodic interpolation pattern found (strength ${rsm.score.toFixed(0)}, period ≈ ${(1 / rsm.freq).toFixed(2)} px): the image or a region was resized/up-scaled by a non-integer factor.` });
-      return finish(f, jpegHistory || it.info.format === 'JPEG' ? 'JPEG structure is consistent.' : 'No JPEG compression history detected (lossless or never JPEG-compressed).', { quality: qi && qi.luma && qi.luma.quality, gridStrength, offset: [bl.offsetX, bl.offsetY], doubleQuantScore: dq && dq.score, resamplingScore: rsm.score, tableHash: qi && qi.hash });
+      return finish(f, jpegHistory || it.info.format === 'JPEG' ? 'JPEG structure is consistent.' : 'No JPEG compression history detected (lossless or never JPEG-compressed).', { quality: qi && qi.luma && qi.luma.quality, gridZ: gridStrength, offset: [bl.offsetX, bl.offsetY], expectedOffset: exp, mismatchCluster: bm ? bm.cluster : 0, doubleQuantScore: dq && dq.score, resamplingScore: rsm.score, tableHash: qi && qi.hash });
     },
     render(it, root) {
       const d = it.d.compression, qi = it.info.qualityInfo, nodes = [];
@@ -391,17 +431,18 @@
       } else nodes.push(U.card('Quantisation tables', h('p', { class: 'muted' }, 'Not a JPEG file – no quantisation tables.')));
       const bl = d.bl;
       const bx = h('canvas', { class: 'chart' }), by = h('canvas', { class: 'chart' });
-      U.barChart(bx, { data: bl.colProfile, ymin: Math.min(...bl.colProfile) * 0.9, highlight: bl.offsetX, labels: [0, 1, 2, 3, 4, 5, 6, 7], xLabel: 'x mod 8 (mean boundary step)', width: 330, height: 170 });
-      U.barChart(by, { data: bl.rowProfile, ymin: Math.min(...bl.rowProfile) * 0.9, highlight: bl.offsetY, labels: [0, 1, 2, 3, 4, 5, 6, 7], xLabel: 'y mod 8', width: 330, height: 170 });
+      U.barChart(bx, { data: bl.colProfile, ymin: Math.min(0, ...bl.colProfile), highlight: bl.offsetX, labels: [0, 1, 2, 3, 4, 5, 6, 7], xLabel: 'x mod 8 (excess boundary step)', width: 330, height: 170 });
+      U.barChart(by, { data: bl.rowProfile, ymin: Math.min(0, ...bl.rowProfile), highlight: bl.offsetY, labels: [0, 1, 2, 3, 4, 5, 6, 7], xLabel: 'y mod 8', width: 330, height: 170 });
       nodes.push(U.card('8×8 grid detection', [nativeNote(d.native), h('div', { class: 'charts2' }, bx, by),
-        U.kv([['Dominant grid offset', `x=${bl.offsetX}, y=${bl.offsetY}`], ['Grid strength', `${bl.strengthX.toFixed(2)} / ${bl.strengthY.toFixed(2)} (≈1.00 = no grid)`]]),
+        U.kv([['Dominant grid offset', `x=${bl.offsetX}, y=${bl.offsetY}` + (d.expected ? ` (expected ${d.expected[0]}, ${d.expected[1]})` : '')], ['Grid significance (z)', `${bl.zX.toFixed(1)} / ${bl.zY.toFixed(1)} (below ≈ 5 = no grid; JPEG history usually > 10)`]]),
         h('p', { class: 'note' }, 'For an untouched JPEG the peak is at 0,0. A peak elsewhere means pixels were shifted (crop/paste) after compression.')]));
       if (d.bm) {
         const bm = d.bm, w = d.native.img.width, hh = d.native.img.height;
         const base = FX.imgToCanvas(d.native.img), top = document.createElement('canvas'); top.width = w; top.height = hh;
         const x = top.getContext('2d');
-        bm.tiles.forEach((t) => { x.fillStyle = !t.ok ? 'rgba(148,163,184,0.25)' : t.key === bm.dominant ? 'rgba(34,197,94,0.30)' : 'rgba(239,68,68,0.55)'; x.fillRect(t.tx * bm.T, t.ty * bm.T, bm.T, bm.T); });
-        nodes.push(U.card('Grid-phase map', [U.overlay(base, top, 'Green = dominant grid · Red = different phase · Grey = no grid evidence', { mode: 'opacity', value: 70 }), U.kv([['Tiles with grid', `${bm.valid} / ${bm.tiles.length}`], ['Mismatching', `${bm.mismatched.length} (${(bm.mismatchFrac * 100).toFixed(0)}%)`]])], { class: 'wide' }));
+        bm.tiles.forEach((t) => { x.fillStyle = t.mismatch ? 'rgba(239,68,68,0.55)' : !t.ok ? 'rgba(148,163,184,0.25)' : 'rgba(34,197,94,0.30)'; x.fillRect(t.tx * bm.T, t.ty * bm.T, bm.T, bm.T); });
+        x.strokeStyle = '#ffe600'; x.lineWidth = Math.max(2, w / 400); bm.clusterTiles.forEach(([tx, ty]) => x.strokeRect(tx * bm.T + 1, ty * bm.T + 1, bm.T - 2, bm.T - 2));
+        nodes.push(U.card('Grid-phase map', [U.overlay(base, top, 'Green = grid matches the image · Red = foreign grid phase · Grey = no grid evidence', { mode: 'opacity', value: 70 }), U.kv([['Tiles with grid', `${bm.valid} / ${bm.tiles.length}`], ['Mismatching', `${bm.mismatched.length}`], ['Largest consistent cluster', bm.cluster + ' tiles' + (bm.clusterKey ? ' at phase ' + bm.clusterKey : '')]]), h('p', { class: 'note' }, 'Each tile is judged together with its 8 neighbours. Red = significant grid at a different phase than the image; yellow outline = largest cluster sharing one foreign phase.')], { class: 'wide' }));
       }
       if (d.dq) {
         const c = h('canvas', { class: 'chart' });

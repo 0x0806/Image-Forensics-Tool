@@ -56,6 +56,18 @@
     return { hist: H, stats, uniqueColors: uniq.size, sampled: step > 1, pixels: cnt, gapAvg, severity, findings };
   };
 
+  /** Largest 8-connected group of [x, y] grid cells. */
+  FX.largestCluster = function (cells) {
+    const set = new Set(cells.map((c) => c[0] + ',' + c[1])), seen = new Set();
+    let best = [];
+    for (const c of cells) {
+      const k0 = c[0] + ',' + c[1]; if (seen.has(k0)) continue;
+      const comp = [], st = [c]; seen.add(k0);
+      while (st.length) { const [a, b] = st.pop(); comp.push([a, b]); for (let dy = -1; dy <= 1; dy++) for (let dx = -1; dx <= 1; dx++) { const k = (a + dx) + ',' + (b + dy); if (set.has(k) && !seen.has(k)) { seen.add(k); st.push([a + dx, b + dy]); } } }
+      if (comp.length > best.length) best = comp;
+    }
+    return best;
+  };
   /* ============ Error Level Analysis ============ */
   /** orig, comp: ImageData-like of equal size. Returns magnitude plane + stats + tile analysis. */
   FX.elaCompute = function (orig, comp, opts) {
@@ -91,7 +103,8 @@
     const z = FX.robustZ(vals);
     const out = [];
     z.forEach((zz, i) => { if (zz > 3.5) out.push({ tx: i % gw, ty: (i / gw) | 0, z: zz, ela: raw[i] }); });
-    return { w, h, mag, mean, std, max: mx, p99, p50, tile: T, gw, gh, tileVals: vals, tileZ: z, outliers: out, outlierFrac: out.length / (gw * gh) };
+    const cl = FX.largestCluster(out.map((o) => [o.tx, o.ty]));
+    return { w, h, mag, mean, std, max: mx, p99, p50, tile: T, gw, gh, tileVals: vals, tileZ: z, outliers: out, outlierFrac: out.length / (gw * gh), cluster: cl.length, clusterTiles: cl };
   };
   /** Render ELA magnitude into RGBA array. mode: 'gray' | 'heat' */
   FX.elaRender = function (mag, w, h, scale, mode) {
@@ -172,7 +185,8 @@
         if (i && (p[i - 1] & 1) === bit) same++;
         if (i + 1 === Math.floor((n * next) / checkpoints)) {
           const r = chiPairs(hist);
-          prog.push({ frac: next / checkpoints, chi: r.chi, df: r.df, p: r.df >= 20 ? FX.chi2sf(r.chi, r.df) : NaN });
+          // the test needs enough samples: at least 20 usable value pairs and 4096 pixels in the scanned part
+          prog.push({ frac: next / checkpoints, chi: r.chi, df: r.df, p: r.df >= 20 && i + 1 >= 4096 ? FX.chi2sf(r.chi, r.df) : NaN });
           next++;
         }
       }
@@ -201,8 +215,8 @@
     else if (magic.startsWith('GIF8')) magicType = 'GIF';
     else if (magic.startsWith('Rar!')) magicType = 'RAR';
     else if (bytes[0] === 0x1f && bytes[1] === 0x8b) magicType = 'GZIP';
-    const textRatio = printable / bi;
-    const extract = { bytes: bytes.slice(0, 256), printableRatio: textRatio, magicType, textPreview: FX.ascii(bytes, 0, 160).replace(/[^\x20-\x7e\n]/g, '·'), likelyHidden: !!magicType || textRatio > 0.92 };
+    const textRatio = bi ? printable / bi : 0;
+    const extract = { bytes: bytes.slice(0, 256), printableRatio: textRatio, magicType, textPreview: FX.ascii(bytes, 0, 160).replace(/[^\x20-\x7e\n]/g, '·'), likelyHidden: bi >= 256 && (!!magicType || textRatio > 0.92) };
 
     // verdict
     const findings = [];
@@ -210,13 +224,14 @@
     const rsVals = channels.map((c) => c.rsEstimate).filter((v) => !isNaN(v));
     const rsMax = rsVals.length ? Math.max(...rsVals) : NaN;
     const chiHits = channels.filter((c) => c.chiProgress.some((q, idx) => idx < 9 && q.p > 0.9) || c.chiFull.p > 0.5).length;
-    if (chiHits >= 2) { findings.push({ sev: 2, text: 'Chi-square pairs-of-values test: LSB value pairs are statistically equalised in ' + chiHits + ' channels – a classic signature of sequential LSB embedding.' }); sev = Math.max(sev, 2); score = Math.max(score, 0.7); }
-    if (!isNaN(rsMax) && rsMax > 0.15) {
+    const enough = n >= 16384;
+    if (chiHits >= 2 && enough) { findings.push({ sev: 2, text: 'Chi-square pairs-of-values test: LSB value pairs are statistically equalised in ' + chiHits + ' channels – a classic signature of sequential LSB embedding.' }); sev = Math.max(sev, 2); score = Math.max(score, 0.7); }
+    if (enough && !isNaN(rsMax) && rsMax > 0.15) {
       const s = rsMax > 0.35 ? 3 : 2;
       findings.push({ sev: s, text: `RS analysis estimates about ${(rsMax * 100).toFixed(0)}% of LSBs are modified (max over channels).` }); sev = Math.max(sev, s); score = Math.max(score, Math.min(1, rsMax * 1.6));
     }
     if (extract.likelyHidden) { findings.push({ sev: 3, text: magicType ? `The first LSB bits decode to a ${magicType} file signature.` : 'The first LSB bits decode to mostly printable text.' }); sev = 3; score = 1; }
-    return { channels, extract, severity: sev, score, findings, rsMax };
+    return { channels, extract, severity: sev, score, findings, rsMax, enough };
   };
 
   /** Build a visual bit-plane image (RGBA). channel: 0,1,2 or 'gray'; bit 0-7 */
@@ -231,43 +246,98 @@
   };
 
   /* ============ Compression / JPEG grid ============ */
-  /** Per-offset blockiness of the 8x8 grid. Returns best horizontal/vertical offsets. */
+  /**
+   * 8x8 grid evidence along one axis of a rectangle.
+   * For every boundary position the step |g[x]-g[x-1]| is compared with the steps on either side, clipped so that
+   * isolated strong edges (graphics, text) cannot dominate. JPEG block boundaries make this excess positive at one
+   * phase (x mod 8) everywhere; natural content gives zero mean at every phase. Returns per-phase means, the best
+   * phase and a z-score of that phase against the others (pooled within-phase spread).
+   */
+  /**
+   * 8x8 grid evidence along one axis of a rectangle.
+   * For every boundary position the step |g[x]-g[x-1]| is compared with the steps on either side, clipped so that
+   * isolated strong edges (graphics, text) cannot dominate. JPEG block boundaries make this excess positive at one
+   * phase (x mod 8) everywhere; natural content gives zero mean at every phase.
+   * Returns raw per-phase sums so that neighbouring rectangles can be pooled (see gridStats).
+   */
+  function gridAxis(gray, w, x0, y0, tw, th, vertical) {
+    const len = vertical ? th : tw, other = vertical ? tw : th, CL = 6;
+    const sum = new Float64Array(8), sq = new Float64Array(8), n = new Float64Array(8);
+    const origin = vertical ? y0 : x0;
+    for (let k = 2; k < len - 1; k++) {
+      let s = 0;
+      for (let j = 0; j < other; j++) {
+        let a, b, cc, d;
+        if (vertical) { const x = x0 + j, y = y0 + k; a = gray[(y - 2) * w + x]; b = gray[(y - 1) * w + x]; cc = gray[y * w + x]; d = gray[(y + 1) * w + x]; }
+        else { const i = (y0 + j) * w + x0 + k; a = gray[i - 2]; b = gray[i - 1]; cc = gray[i]; d = gray[i + 1]; }
+        const e = Math.abs(cc - b) - (Math.abs(b - a) + Math.abs(d - cc)) / 2;
+        s += e > CL ? CL : e < -CL ? -CL : e;
+      }
+      const v = s / other, p = (origin + k) & 7;
+      sum[p] += v; sq[p] += v * v; n[p]++;
+    }
+    return { sum, sq, n };
+  }
+  /** Turn (pooled) per-phase sums into a profile, best phase and z-score of the best phase against the other seven. */
+  function gridStats(parts) {
+    const sum = new Float64Array(8), sq = new Float64Array(8), n = new Float64Array(8);
+    for (const q of parts) for (let p = 0; p < 8; p++) { sum[p] += q.sum[p]; sq[p] += q.sq[p]; n[p] += q.n[p]; }
+    const m = new Float64Array(8);
+    let ss = 0, N = 0;
+    for (let p = 0; p < 8; p++) { m[p] = n[p] ? sum[p] / n[p] : 0; ss += sq[p] - n[p] * m[p] * m[p]; N += n[p]; }
+    const sd = Math.sqrt(Math.max(0, ss) / Math.max(1, N - 8)) || 1e-6;
+    let best = 0;
+    for (let p = 1; p < 8; p++) if (m[p] > m[best]) best = p;
+    let rest = 0; for (let p = 0; p < 8; p++) if (p !== best) rest += m[p]; rest /= 7;
+    const nb = Math.max(1, n[best]), se = sd * Math.sqrt(1 / nb + 1 / (7 * nb));
+    return { profile: Array.from(m), best, z: (m[best] - rest) / se, excess: m[best] - rest, se: sd / Math.sqrt(nb), sd };
+  }
+  FX.gridAxis = (gray, w, x0, y0, tw, th, vertical) => gridStats([gridAxis(gray, w, x0, y0, tw, th, vertical)]);
+  /** 8x8 JPEG grid detection for a whole plane. offset = phase of the block boundary (0 = aligned with pixel 0). */
   FX.blockiness = function (gray, w, h) {
-    const col = new Float64Array(w), row = new Float64Array(h);
-    for (let y = 0; y < h; y++) for (let x = 1; x < w; x++) col[x] += Math.abs(gray[y * w + x] - gray[y * w + x - 1]);
-    for (let y = 1; y < h; y++) for (let x = 0; x < w; x++) row[y] += Math.abs(gray[y * w + x] - gray[(y - 1) * w + x]);
-    const ox = new Float64Array(8), oy = new Float64Array(8), cx = new Float64Array(8), cy = new Float64Array(8);
-    for (let x = 1; x < w; x++) { ox[x & 7] += col[x]; cx[x & 7]++; }
-    for (let y = 1; y < h; y++) { oy[y & 7] += row[y]; cy[y & 7]++; }
-    for (let i = 0; i < 8; i++) { ox[i] /= cx[i] || 1; oy[i] /= cy[i] || 1; }
-    const mx = FX.mean(ox), my = FX.mean(oy);
-    let bx = 0, by = 0;
-    for (let i = 1; i < 8; i++) { if (ox[i] > ox[bx]) bx = i; if (oy[i] > oy[by]) by = i; }
-    // x & 7 === 0 means a transition between pixel 8k-1 and 8k, i.e. aligned grid
-    return { colProfile: Array.from(ox), rowProfile: Array.from(oy), offsetX: bx, offsetY: by, strengthX: ox[bx] / (mx || 1), strengthY: oy[by] / (my || 1) };
+    if (w < 24 || h < 24) return { colProfile: new Array(8).fill(0), rowProfile: new Array(8).fill(0), offsetX: 0, offsetY: 0, zX: 0, zY: 0, excessX: 0, excessY: 0, z: 0, present: false };
+    const ax = gridStats([gridAxis(gray, w, 0, 0, w, h, false)]), ay = gridStats([gridAxis(gray, w, 0, 0, w, h, true)]);
+    const z = Math.min(ax.z, ay.z);
+    return { colProfile: ax.profile, rowProfile: ay.profile, offsetX: ax.best, offsetY: ay.best, zX: ax.z, zY: ay.z, excessX: ax.excess, excessY: ay.excess,
+      z, present: z > 8 && Math.min(ax.excess, ay.excess) > 0.1 && w >= 64 && h >= 64 };
   };
-  /** Tile-wise grid detection; flags tiles whose grid phase disagrees with the dominant phase. */
+  /**
+   * Regional grid-phase map. Each 64 px tile is pooled with its 3x3 neighbourhood (192 px window) so that weak grids
+   * still give a reliable phase. A tile is "mismatched" when the window shows a significant grid whose phase differs
+   * from the dominant (whole-image) phase on at least one axis, AND is significantly stronger at its own phase.
+   */
   FX.blockMap = function (gray, w, h, T) {
     T = T || 64;
     const gw = Math.floor(w / T), gh = Math.floor(h / T);
-    if (gw < 2 || gh < 2) return null;
+    if (gw < 3 || gh < 3) return null;
+    const g = FX.blockiness(gray, w, h);
+    const dom = [g.offsetX, g.offsetY];
+    const AX = [], AY = [];
+    for (let ty = 0; ty < gh; ty++) for (let tx = 0; tx < gw; tx++) { AX.push(gridAxis(gray, w, tx * T, ty * T, T, T, false)); AY.push(gridAxis(gray, w, tx * T, ty * T, T, T, true)); }
     const tiles = [];
-    const votes = new Map();
     for (let ty = 0; ty < gh; ty++) for (let tx = 0; tx < gw; tx++) {
-      const sub = new Float32Array(T * T);
-      for (let y = 0; y < T; y++) for (let x = 0; x < T; x++) sub[y * T + x] = gray[(ty * T + y) * w + tx * T + x];
-      const b = FX.blockiness(sub, T, T);
-      // global phase of this tile = (tile origin + local offset) mod 8; T is a multiple of 8 so offsets compare directly
-      const ok = Math.min(b.strengthX, b.strengthY) > 1.08;
-      const key = b.offsetX + ',' + b.offsetY;
-      if (ok) votes.set(key, (votes.get(key) || 0) + 1);
-      tiles.push({ tx, ty, ox: b.offsetX, oy: b.offsetY, ok, sx: b.strengthX, sy: b.strengthY, key });
+      const px = [], py = [];
+      for (let j = -1; j <= 1; j++) for (let i = -1; i <= 1; i++) { const x = tx + i, y = ty + j; if (x >= 0 && y >= 0 && x < gw && y < gh) { px.push(AX[y * gw + x]); py.push(AY[y * gw + x]); } }
+      const ax = gridStats(px), ay = gridStats(py);
+      const sig = (a) => a.z > 5 && a.excess > 0.08;
+      const ok = sig(ax) || sig(ay);
+      const diff = (a, d) => a.best !== d && sig(a) && a.profile[a.best] - a.profile[d] > 4 * a.se * Math.SQRT2;
+      const mismatch = diff(ax, dom[0]) || diff(ay, dom[1]);
+      tiles.push({ tx, ty, ox: ax.best, oy: ay.best, ok, zx: ax.z, zy: ay.z, mismatch, key: ax.best + ',' + ay.best });
     }
-    let best = null, bc = 0;
-    votes.forEach((c, k) => { if (c > bc) { bc = c; best = k; } });
     const valid = tiles.filter((t) => t.ok).length;
-    const mismatched = tiles.filter((t) => t.ok && t.key !== best);
-    return { gw, gh, T, tiles, dominant: best, valid, mismatched, mismatchFrac: valid ? mismatched.length / valid : 0 };
+    const mismatched = tiles.filter((t) => t.mismatch);
+    // largest 8-connected cluster of mismatching tiles
+    const keyAt = new Map(mismatched.map((t) => [t.tx + ',' + t.ty, t.key])), seen = new Set();
+    let biggest = 0, biggestTiles = [], clusterKey = null;
+    for (const t of mismatched) {
+      const k0 = t.tx + ',' + t.ty; if (seen.has(k0)) continue;
+      const set = { has: (k) => keyAt.get(k) === t.key };
+      const comp = [], st = [[t.tx, t.ty]]; seen.add(k0);
+      while (st.length) { const [a, b] = st.pop(); comp.push([a, b]); for (let dy = -1; dy <= 1; dy++) for (let dx = -1; dx <= 1; dx++) { const k = (a + dx) + ',' + (b + dy); if (set.has(k) && !seen.has(k)) { seen.add(k); st.push([a + dx, b + dy]); } } }
+      if (comp.length > biggest) { biggest = comp.length; biggestTiles = comp; clusterKey = t.key; }
+    }
+    return { gw, gh, T, tiles, dominant: dom.join(','), valid, mismatched, mismatchFrac: valid ? mismatched.length / valid : 0, cluster: biggest, clusterTiles: biggestTiles, clusterKey, globalZ: g.z, present: g.present };
   };
   /** Double-quantisation periodicity test on low-frequency DCT coefficients of an aligned block grid. */
   FX.doubleQuant = function (gray, w, h, qnat, ox, oy) {
@@ -327,8 +397,9 @@
     for (let k = 1; k < N / 2; k++) {
       const f = k / N;
       if (f < 0.02) continue;
-      const nearJpeg = f < 0.47 && Math.abs(f * 8 - Math.round(f * 8)) < 0.12; // 1/8..3/8 JPEG grid harmonics (0.5 is kept: it reveals 2x upsampling)
-      if (nearJpeg) continue;
+      // skip JPEG grid harmonics (k/8) and the Nyquist bin: chroma subsampling (4:2:0 / 4:2:2) leaves a period-2 pattern in every such JPEG
+      const nearJpeg = Math.abs(f * 8 - Math.round(f * 8)) < 0.12;
+      if (nearJpeg || f > 0.46) continue;
       const v = mag[k - 1] / med;
       if (v > best) { best = v; bf = f; }
     }
@@ -356,43 +427,74 @@
     return out;
   };
   const IMM_K = Math.sqrt(Math.PI / 2) / 6;
+  /**
+   * Local noise estimation (Immerkaer 1996, with the adaptive edge exclusion of Tai & Yang 2008).
+   * Only pixels with a low Sobel gradient and no clipping are used, so texture is not mistaken for noise.
+   * Noise in real cameras depends on brightness, so every tile is compared with the median noise of tiles of
+   * similar brightness (robust z-score of log σ). Only spatially connected groups of outlier tiles count as evidence.
+   */
   FX.noiseAnalysis = function (img) {
     const w = img.width, h = img.height, gray = FX.toGray(img);
     const conv = FX.immerkaerPlane(gray, w, h);
-    let s = 0;
-    for (let i = 0; i < conv.length; i++) s += conv[i];
-    const sigma = (IMM_K * s) / ((w - 2) * (h - 2));
-    // per-channel
+    const { mag } = FX.sobel(gray, w, h);
+    const sample = []; for (let i = 0; i < mag.length; i += 13) sample.push(mag[i]);
+    const gthr = Math.max(8, FX.percentile(sample, 60));
+    const flat = new Uint8Array(w * h);
+    let s = 0, sc = 0;
+    for (let y = 1; y < h - 1; y++) for (let x = 1; x < w - 1; x++) {
+      const i = y * w + x;
+      if (mag[i] <= gthr && gray[i] > 4 && gray[i] < 251) { flat[i] = 1; s += conv[i]; sc++; }
+    }
+    const sigma = sc > 100 ? (IMM_K * s) / sc : (IMM_K * FX.sum(conv)) / Math.max(1, (w - 2) * (h - 2));
     const chSigma = [];
     for (let c = 0; c < 3; c++) {
       const pl = new Float32Array(w * h);
       for (let i = 0; i < w * h; i++) pl[i] = img.data[i * 4 + c];
       const cv = FX.immerkaerPlane(pl, w, h);
-      chSigma.push((IMM_K * FX.sum(cv)) / ((w - 2) * (h - 2)));
+      let a = 0, k = 0; for (let i = 0; i < cv.length; i++) if (flat[i]) { a += cv[i]; k++; }
+      chSigma.push(k ? (IMM_K * a) / k : 0);
     }
     const T = clamp(Math.round(Math.min(w, h) / 20), 16, 64);
     const gw = Math.max(1, Math.floor(w / T)), gh = Math.max(1, Math.floor(h / T));
-    const vals = new Float32Array(gw * gh), valid = [];
+    const vals = new Float32Array(gw * gh), bright = new Float32Array(gw * gh), valid = [];
     for (let ty = 0; ty < gh; ty++) for (let tx = 0; tx < gw; tx++) {
       let acc = 0, mean = 0, c = 0;
       for (let y = ty * T; y < (ty + 1) * T; y++) for (let x = tx * T; x < (tx + 1) * T; x++) {
         const i = y * w + x; mean += gray[i];
-        if (y > 0 && y < h - 1 && x > 0 && x < w - 1) { acc += conv[i]; c++; }
+        if (flat[i]) { acc += conv[i]; c++; }
       }
       mean /= T * T;
-      const sg = c ? (IMM_K * acc) / c : 0;
-      vals[ty * gw + tx] = sg;
-      valid.push(mean > 6 && mean < 249);
+      const k = ty * gw + tx;
+      vals[k] = c ? (IMM_K * acc) / c : 0; bright[k] = mean;
+      valid.push(c >= T * T * 0.2 && mean > 12 && mean < 243);
     }
-    const lv = Array.from(vals, (v) => Math.log(v + 0.05));
-    const usable = lv.filter((_, i) => valid[i]);
-    const med = FX.median(usable);
-    let dev = FX.mad(usable, med) * 1.4826;
-    if (dev < 0.05) dev = 0.05;
-    const z = lv.map((v, i) => (valid[i] ? (v - med) / dev : 0));
+    const lv = Array.from(vals, (v) => Math.log(v + 0.1));
+    // brightness-conditioned expectation: median log σ in 8 brightness bands (fallback: global median)
+    const usableIdx = lv.map((_, i) => i).filter((i) => valid[i]);
+    const gmed = FX.median(usableIdx.map((i) => lv[i]));
+    const band = (b) => Math.min(7, Math.floor(b / 32));
+    const bandMed = [];
+    for (let k = 0; k < 8; k++) { const v = usableIdx.filter((i) => band(bright[i]) === k).map((i) => lv[i]); bandMed.push(v.length >= 6 ? FX.median(v) : gmed); }
+    const resid = lv.map((v, i) => v - bandMed[band(bright[i])]);
+    const ur = usableIdx.map((i) => resid[i]);
+    let dev = FX.mad(ur, FX.median(ur)) * 1.4826;
+    if (dev < 0.25) dev = 0.25;
+    const rmed = FX.median(ur);
+    const z = resid.map((v, i) => (valid[i] ? (v - rmed) / dev : 0));
     const outliers = [];
-    z.forEach((zz, i) => { if (Math.abs(zz) > 3.5) outliers.push({ tx: i % gw, ty: (i / gw) | 0, z: zz, sigma: vals[i] }); });
-    return { sigma, chSigma, T, gw, gh, tileSigma: vals, tileZ: z, tileValid: valid, medianSigma: Math.exp(med) - 0.05, outliers, outlierFrac: usable.length ? outliers.length / usable.length : 0, w, h };
+    z.forEach((zz, i) => { if (Math.abs(zz) > 4) outliers.push({ tx: i % gw, ty: (i / gw) | 0, z: zz, sigma: vals[i] }); });
+    // largest connected cluster of same-sign outliers
+    const sign = new Map(outliers.map((o) => [o.tx + ',' + o.ty, Math.sign(o.z)])), seen = new Set();
+    let cluster = [];
+    for (const o of outliers) {
+      const k0 = o.tx + ',' + o.ty; if (seen.has(k0)) continue;
+      const sg = Math.sign(o.z), comp = [], st = [[o.tx, o.ty]]; seen.add(k0);
+      while (st.length) { const [a, b] = st.pop(); comp.push([a, b]); for (let dy = -1; dy <= 1; dy++) for (let dx = -1; dx <= 1; dx++) { const k = (a + dx) + ',' + (b + dy); if (sign.get(k) === sg && !seen.has(k)) { seen.add(k); st.push([a + dx, b + dy]); } } }
+      if (comp.length > cluster.length) cluster = comp;
+    }
+    const spread = dev; // typical log-σ spread among comparable tiles; large values = cue unreliable for this image
+    return { sigma, chSigma, T, gw, gh, tileSigma: vals, tileZ: z, tileValid: valid, medianSigma: Math.exp(gmed) - 0.1, outliers, outlierFrac: usableIdx.length ? outliers.length / usableIdx.length : 0,
+      usableTiles: usableIdx.length, cluster: cluster.length, clusterTiles: cluster, spread, w, h };
   };
   /** Noise residual used for PRNU: W = gray - gaussian(gray), with per-row/column mean removed. */
   FX.noiseResidual = function (img) {
@@ -484,66 +586,144 @@
   };
 
   /* ============ Copy-move ============ */
+  /** Integer-factor box downscale of a plane (keeps clones exact when the shift is a multiple of f). */
+  FX.boxDown = function (plane, w, h, f) {
+    if (f <= 1) return { plane, w, h };
+    const nw = Math.floor(w / f), nh = Math.floor(h / f), out = new Float32Array(nw * nh), k = 1 / (f * f);
+    for (let y = 0; y < nh; y++) for (let x = 0; x < nw; x++) { let a = 0; for (let j = 0; j < f; j++) { const r = (y * f + j) * w + x * f; for (let i = 0; i < f; i++) a += plane[r + i]; } out[y * nw + x] = a * k; }
+    return { plane: out, w: nw, h: nh };
+  };
+  /**
+   * Block-matching copy-move detector (Fridrich et al. 2003, with the usual robustness fixes):
+   *  - features: low-frequency DCT coefficients of overlapping B×B blocks;
+   *  - non-distinctive blocks (flat, or 1-D structure such as straight edges / gradients, which match any shift
+   *    along themselves) are skipped;
+   *  - candidates come from two lexicographic sorts with quantisation grids offset by half a step, so near-identical
+   *    blocks on a quantisation boundary are still neighbours;
+   *  - shift vectors are clustered (±2 px) because resampling spreads one copy over neighbouring integer shifts;
+   *  - a cluster only counts when its matched blocks form a spatially connected region, which suppresses repeated
+   *    texture, text glyphs and patterns.
+   */
   FX.copyMove = function (gray, w, h, opts) {
+    opts = opts || {};
     const B = opts.block || 8, sim = opts.similarity === undefined ? 0.95 : opts.similarity;
-    const minShift = opts.minShift || B * 1.5, minCount = opts.minCount || 24;
+    const minShift = opts.minShift || Math.max(B * 2, Math.round(0.05 * Math.min(w, h)));
     const stride = Math.max(1, Math.floor(B / 4));
-    const T = (1 - sim) * 60 + 0.5, K = 10, varThr = opts.varThr === undefined ? 60 : opts.varThr;
+    const T = (1 - sim) * 60 + 0.5, K = 10, varThr = opts.varThr === undefined ? 1 : opts.varThr;
     const C = FX.dctMatrix(B), blk = new Float64Array(B * B), out = new Float64Array(B * B), tmp = new Float64Array(B * B);
     const idx = [];
     for (let u = 0; u < 4; u++) for (let v = 0; v < 4; v++) if ((u || v) && u + v < 5) idx.push(u * B + v);
-    const nf = idx.length;
-    const px = [], py = [], feats = [];
-    for (let y = 0; y + B <= h; y += stride) for (let x = 0; x + B <= w; x += stride) {
+    const nf = idx.length, d = 2;
+    const cap = (Math.floor((w - B - d) / stride) + 1) * (Math.floor((h - B - d) / stride) + 1);
+    const PX = new Int32Array(cap), PY = new Int32Array(cap), F = new Float32Array(Math.max(1, cap) * nf), NR = new Float32Array(cap);
+    let nb = 0;
+    const REL = opts.relative === undefined ? 0.25 : opts.relative;
+    for (let y = 0; y + B + d <= h; y += stride) for (let x = 0; x + B + d <= w; x += stride) {
       let m = 0;
       for (let j = 0; j < B; j++) for (let i = 0; i < B; i++) { const v = gray[(y + j) * w + x + i]; blk[j * B + i] = v; m += v; }
       m /= B * B;
       let vr = 0;
       for (let k = 0; k < B * B; k++) vr += (blk[k] - m) * (blk[k] - m);
-      if (vr / (B * B) < varThr) continue;
+      vr /= B * B;
+      if (vr < varThr) continue;
+      // distinctiveness: after removing the mean, the block must change when shifted by d px horizontally, vertically
+      // AND diagonally (rejects flat areas, gradients, straight edges and stripes, which match any shift along themselves)
+      let mx = 0, my = 0, md = 0;
+      for (let j = 0; j < B; j++) for (let i = 0; i < B; i++) { mx += gray[(y + j) * w + x + i + d]; my += gray[(y + j + d) * w + x + i]; md += gray[(y + j + d) * w + x + i + d]; }
+      mx = mx / (B * B) - m; my = my / (B * B) - m; md = md / (B * B) - m;
+      let sx = 0, sy = 0, sd = 0;
+      for (let j = 0; j < B; j++) for (let i = 0; i < B; i++) {
+        const v = blk[j * B + i];
+        sx += Math.abs(gray[(y + j) * w + x + i + d] - v - mx); sy += Math.abs(gray[(y + j + d) * w + x + i] - v - my); sd += Math.abs(gray[(y + j + d) * w + x + i + d] - v - md);
+      }
+      const ref = Math.sqrt(vr) * B * B;
+      if (Math.min(sx, sy, sd) < 0.35 * ref) continue;
       FX.dct2(blk, C, B, out, tmp);
-      for (let k = 0; k < nf; k++) feats.push(out[idx[k]]);
-      px.push(x); py.push(y);
+      let nrm = 0;
+      for (let k = 0; k < nf; k++) { const v = out[idx[k]]; F[nb * nf + k] = v; nrm += v * v; }
+      NR[nb] = Math.sqrt(nrm / nf); PX[nb] = x; PY[nb] = y; nb++;
     }
-    const nb = px.length;
-    const q = new Int16Array(nb * nf);
-    for (let i = 0; i < nb * nf; i++) q[i] = Math.round(feats[i] / 6);
+    const px = PX.subarray(0, nb), py = PY.subarray(0, nb), feats = F, norms = NR;
     const order = new Uint32Array(nb);
-    for (let i = 0; i < nb; i++) order[i] = i;
-    order.sort((a, b) => { for (let k = 0; k < nf; k++) { const d = q[a * nf + k] - q[b * nf + k]; if (d) return d; } return 0; });
-    const shifts = new Map(), pairs = [];
-    for (let i = 0; i < nb; i++) {
-      const a = order[i];
-      for (let j = i + 1; j < Math.min(nb, i + 1 + K); j++) {
-        const b = order[j];
-        let dx = px[b] - px[a], dy = py[b] - py[a];
-        if (Math.hypot(dx, dy) < minShift) continue;
-        let d2 = 0;
-        for (let k = 0; k < nf; k++) { const dd = feats[a * nf + k] - feats[b * nf + k]; d2 += dd * dd; }
-        if (Math.sqrt(d2 / nf) > T) continue;
-        let s = a, t = b;
-        if (dx < 0 || (dx === 0 && dy < 0)) { dx = -dx; dy = -dy; s = b; t = a; }
-        const key = dx + ',' + dy;
-        let e = shifts.get(key);
-        if (!e) shifts.set(key, (e = { dx, dy, count: 0 }));
-        e.count++;
-        pairs.push([s, t, key]);
+    const shifts = new Map(), pairs = [], seenPair = new Set();
+    // fine pass finds exact clones (incl. cloned sensor noise); two coarse offset passes find recompressed/resampled ones
+    for (const [STEP, off] of [[1, 0], [6, 0], [6, 0.5]]) {
+      const q = new Int16Array(nb * nf);
+      for (let i = 0; i < nb * nf; i++) q[i] = FX.clamp(Math.floor(feats[i] / STEP + off), -32000, 32000);
+      for (let i = 0; i < nb; i++) order[i] = i;
+      order.sort((a, b) => { for (let k = 0; k < nf; k++) { const dd = q[a * nf + k] - q[b * nf + k]; if (dd) return dd; } return 0; });
+      for (let i = 0; i < nb; i++) {
+        const a = order[i];
+        for (let j = i + 1; j < Math.min(nb, i + 1 + K); j++) {
+          const b = order[j];
+          let dx = px[b] - px[a], dy = py[b] - py[a];
+          if (Math.hypot(dx, dy) < minShift) continue;
+          let d2 = 0;
+          for (let k = 0; k < nf; k++) { const dd = feats[a * nf + k] - feats[b * nf + k]; d2 += dd * dd; }
+          const dist = Math.sqrt(d2 / nf);
+          if (dist > T || dist > REL * Math.max(norms[a], norms[b])) continue;
+          let s = a, t = b;
+          if (dx < 0 || (dx === 0 && dy < 0)) { dx = -dx; dy = -dy; s = b; t = a; }
+          const pk = s * nb + t; if (seenPair.has(pk)) continue; seenPair.add(pk);
+          const key = dx + ',' + dy;
+          let e = shifts.get(key);
+          if (!e) shifts.set(key, (e = { dx, dy, count: 0 }));
+          e.count++;
+          pairs.push([s, t, dx, dy]);
+        }
       }
     }
-    // keep shift vectors with enough votes (neighbouring vectors within 1px merged by accumulating)
+    // cluster shift vectors: greedy, strongest first, absorb vectors within ±2 px
     const ranked = Array.from(shifts.values()).sort((a, b) => b.count - a.count);
-    const keep = new Map();
-    for (const s of ranked) if (s.count >= minCount) keep.set(s.dx + ',' + s.dy, s);
+    const clusterOf = new Map(), clusters = [];
+    for (const sv of ranked) {
+      const k = sv.dx + ',' + sv.dy; if (clusterOf.has(k)) continue;
+      const c = { dx: sv.dx, dy: sv.dy, count: 0, members: [] };
+      for (let ddy = -2; ddy <= 2; ddy++) for (let ddx = -2; ddx <= 2; ddx++) {
+        const kk = (sv.dx + ddx) + ',' + (sv.dy + ddy), o = shifts.get(kk);
+        if (o && !clusterOf.has(kk)) { clusterOf.set(kk, c); c.count += o.count; c.members.push(kk); }
+      }
+      clusters.push(c);
+    }
+    const minCount = opts.minCount || Math.max(16, Math.round(nb * 0.0012));
+    // spatial verification: connected region of matched source blocks per cluster (block-grid resolution)
+    const cell = Math.max(stride, 2), cw = Math.ceil(w / cell), ch = Math.ceil(h / cell);
+    const minRegion = opts.minRegion || Math.max(3 * B * 3 * B, 0.0004 * w * h);
+    const keep = [];
+    for (const c of clusters) {
+      if (c.count < minCount) continue;
+      const occ = new Uint8Array(cw * ch);
+      for (const p of pairs) if (clusterOf.get(p[2] + ',' + p[3]) === c) {
+        for (let j = 0; j < B; j += cell) for (let i = 0; i < B; i += cell) { const gx = ((px[p[0]] + i) / cell) | 0, gy = ((py[p[0]] + j) / cell) | 0; occ[gy * cw + gx] = 1; }
+      }
+      // largest 4-connected component area (pixels)
+      const seen = new Uint8Array(cw * ch); let best = 0, bb = null;
+      for (let i0 = 0; i0 < occ.length; i0++) {
+        if (!occ[i0] || seen[i0]) continue;
+        let area = 0, x0 = 1e9, y0 = 1e9, x1 = -1, y1 = -1; const st = [i0]; seen[i0] = 1;
+        while (st.length) {
+          const i = st.pop(), x = i % cw, y = (i / cw) | 0; area++;
+          if (x < x0) x0 = x; if (y < y0) y0 = y; if (x > x1) x1 = x; if (y > y1) y1 = y;
+          for (const n of [i - 1, i + 1, i - cw, i + cw]) if (n >= 0 && n < occ.length && occ[n] && !seen[n] && Math.abs((n % cw) - x) <= 1) { seen[n] = 1; st.push(n); }
+        }
+        if (area > best) { best = area; bb = [x0 * cell, y0 * cell, (x1 - x0 + 1) * cell, (y1 - y0 + 1) * cell]; }
+      }
+      c.region = best * cell * cell; c.bbox = bb;
+      const thin = bb && Math.min(bb[2], bb[3]) < 2 * B;
+      if (c.region >= minRegion && !thin) keep.push(c);
+    }
     const mask = new Uint8Array(w * h), matches = [];
-    for (const [s, t, key] of pairs) {
-      if (!keep.has(key)) continue;
-      matches.push({ x1: px[s], y1: py[s], x2: px[t], y2: py[t], key });
+    for (const p of pairs) {
+      const c = clusterOf.get(p[2] + ',' + p[3]); if (!c || keep.indexOf(c) < 0) continue;
+      const s = p[0], t = p[1];
+      matches.push({ x1: px[s], y1: py[s], x2: px[t], y2: py[t], key: p[2] + ',' + p[3] });
       for (let j = 0; j < B; j++) for (let i = 0; i < B; i++) { mask[(py[s] + j) * w + px[s] + i] = 1; mask[(py[t] + j) * w + px[t] + i] = 2; }
     }
     let cov = 0;
     for (let i = 0; i < mask.length; i++) if (mask[i]) cov++;
-    const top = ranked[0] || null;
-    return { blocks: nb, B, stride, pairs: pairs.length, shifts: Array.from(keep.values()), topShift: top, matches, mask, coverage: cov / (w * h), w, h, minCount };
+    const top = keep[0] || clusters[0] || null;
+    return { blocks: nb, B, stride, pairs: pairs.length, shifts: keep.map((c) => ({ dx: c.dx, dy: c.dy, count: c.count, region: c.region, bbox: c.bbox })), topShift: top && { dx: top.dx, dy: top.dy, count: top.count, region: top.region },
+      matches, mask, coverage: cov / (w * h), w, h, minCount, minRegion };
   };
 
   /* ============ Frequency domain / synthetic-image cues ============ */

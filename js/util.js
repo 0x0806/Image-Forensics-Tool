@@ -128,7 +128,7 @@
   /* ---------- colour maps ---------- */
   const HEAT = [[0, 0, 0], [60, 0, 110], [190, 30, 80], [255, 120, 0], [255, 220, 40], [255, 255, 255]];
   FX.heat = (t) => {
-    t = FX.clamp(t, 0, 1) * (HEAT.length - 1);
+    t = (isFinite(t) ? FX.clamp(t, 0, 1) : 0) * (HEAT.length - 1);
     const i = Math.min(HEAT.length - 2, Math.floor(t)), f = t - i;
     const a = HEAT[i], b = HEAT[i + 1];
     return [a[0] + (b[0] - a[0]) * f, a[1] + (b[1] - a[1]) * f, a[2] + (b[2] - a[2]) * f];

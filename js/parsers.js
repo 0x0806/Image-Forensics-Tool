@@ -85,7 +85,8 @@
     if (bo !== 'II' && bo !== 'MM') return null;
     const le = bo === 'II';
     const dv = new DataView(u8.buffer, u8.byteOffset, u8.byteLength);
-    if (dv.getUint16(base + 2, le) !== 42) return null;
+    const mg = dv.getUint16(base + 2, le);
+    if (mg !== 42 && mg !== 0x4f52 && mg !== 0x5352 && mg !== 0x55) return null;
     const out = { byteOrder: le ? 'Little-endian (Intel)' : 'Big-endian (Motorola)', sections: {}, flat: {}, gps: null, thumbnail: null, makerNote: null, tagCount: 0, warnings: [] };
     const seen = new Set();
 
@@ -195,7 +196,7 @@
   function parseJPEG(u8) {
     const dv = new DataView(u8.buffer, u8.byteOffset, u8.byteLength);
     const r = { segments: [], qt: {}, sof: null, scans: 0, dht: 0, restart: 0, progressive: false, comments: [], jfif: null, adobe: null, exif: null, xmp: null, xmpExtended: false,
-      icc: null, photoshop: false, mpf: false, jumbf: false, eoi: null, trailing: null, warnings: [], appMarkers: [] };
+      icc: null, photoshop: false, mpf: false, jumbf: false, eoi: null, trailing: null, warnings: [], appMarkers: [], metaRanges: [] };
     let iccParts = [];
     let p = 2;
     while (p < u8.length) {
@@ -208,6 +209,7 @@
       const len = dv.getUint16(p), s = p + 2, e = p + len;
       if (len < 2 || e > u8.length) { r.warnings.push(`Segment 0xFF${m.toString(16).toUpperCase()} at ${p - 2} extends past end of file (truncated?)`); break; }
       r.segments.push({ marker: m, offset: p - 2, length: len });
+      if ((m >= 0xe0 && m <= 0xef) || m === 0xfe) r.metaRanges.push([s, e]);
       if (m === 0xdb) {
         let q = s;
         while (q < e) {
@@ -299,7 +301,7 @@
   }
   async function parsePNG(u8) {
     const dv = new DataView(u8.buffer, u8.byteOffset, u8.byteLength);
-    const r = { chunks: [], ihdr: null, text: [], time: null, phys: null, exif: null, icc: null, animated: false, idat: 0, idatBytes: 0, crcErrors: [], trailing: null, warnings: [], iend: null, srgb: false, gamma: null };
+    const r = { chunks: [], ihdr: null, text: [], time: null, phys: null, exif: null, icc: null, animated: false, idat: 0, idatBytes: 0, crcErrors: [], trailing: null, warnings: [], iend: null, srgb: false, gamma: null, metaRanges: [] };
     let p = 8, sawIDAT = false, idatEnded = false;
     const td = new TextDecoder('utf-8', { fatal: false });
     while (p + 12 <= u8.length) {
@@ -308,6 +310,7 @@
       const crcStored = dv.getUint32(d + len), crcCalc = FX.crc32(u8, p + 4, d + len);
       const ok = crcStored === crcCalc;
       r.chunks.push({ type, length: len, offset: p, crcOk: ok });
+      if (type !== 'IDAT' && type !== 'fdAT') r.metaRanges.push([d, d + len]);
       if (!ok) r.crcErrors.push(type + ' @' + p);
       if (type === 'IHDR') r.ihdr = { width: dv.getUint32(d), height: dv.getUint32(d + 4), depth: u8[d + 8], colorType: u8[d + 9], interlace: u8[d + 12] };
       else if (type === 'IDAT') { r.idat++; r.idatBytes += len; if (idatEnded) r.warnings.push('Non-contiguous IDAT chunks (data chunks separated by other chunks)'); sawIDAT = true; }
@@ -367,12 +370,13 @@
   }
   function parseWebP(u8) {
     const dv = new DataView(u8.buffer, u8.byteOffset, u8.byteLength);
-    const r = { chunks: [], exif: null, xmp: null, animated: false, lossless: false, trailing: null, warnings: [], width: 0, height: 0, hasAlpha: false };
+    const r = { chunks: [], exif: null, xmp: null, animated: false, lossless: false, trailing: null, warnings: [], width: 0, height: 0, hasAlpha: false, metaRanges: [] };
     const riffSize = dv.getUint32(4, true) + 8;
     let p = 12;
     while (p + 8 <= u8.length && p < riffSize) {
       const cc = FX.ascii(u8, p, 4), sz = dv.getUint32(p + 4, true), d = p + 8;
       r.chunks.push({ type: cc, length: sz, offset: p });
+      if (cc !== 'VP8 ' && cc !== 'VP8L' && cc !== 'ANMF' && cc !== 'ALPH') r.metaRanges.push([d, Math.min(u8.length, d + sz)]);
       if (cc === 'VP8X') { const f = u8[d]; r.animated = !!(f & 2); r.hasAlpha = !!(f & 16); r.width = 1 + (u8[d + 4] | (u8[d + 5] << 8) | (u8[d + 6] << 16)); r.height = 1 + (u8[d + 7] | (u8[d + 8] << 8) | (u8[d + 9] << 16)); }
       else if (cc === 'VP8L') r.lossless = true;
       else if (cc === 'EXIF') { let o = d; if (FX.ascii(u8, d, 6) === 'Exif\0\0') o += 6; r.exif = parseTIFF(u8, o, d + sz); }
@@ -384,16 +388,84 @@
     return r;
   }
 
+  /* ---------- PSD image resources ---------- */
+  function parsePSD(u8) {
+    const dv = new DataView(u8.buffer, u8.byteOffset, u8.byteLength);
+    const r = { version: dv.getUint16(4), channels: dv.getUint16(12), height: dv.getUint32(14), width: dv.getUint32(18), depth: dv.getUint16(22), mode: dv.getUint16(24), resources: [], exif: null, xmp: null, icc: null, thumbnail: null, layers: null, warnings: [], metaRanges: [] };
+    let p = 26 + 4 + dv.getUint32(26);
+    if (p + 4 > u8.length) { r.warnings.push('PSD truncated before image resources'); return r; }
+    const resEnd = p + 4 + dv.getUint32(p); p += 4;
+    r.metaRanges.push([p, Math.min(resEnd, u8.length)]);
+    for (let guard = 0; guard < 2000 && p + 12 <= resEnd && p + 12 <= u8.length; guard++) {
+      if (FX.ascii(u8, p, 4) !== '8BIM') break;
+      const id = dv.getUint16(p + 4), nl = u8[p + 6], nameLen = (nl + 2) & ~1;
+      const sizeOff = p + 6 + nameLen, size = dv.getUint32(sizeOff), d = sizeOff + 4;
+      if (d + size > u8.length) { r.warnings.push('PSD image resource extends past end of file'); break; }
+      r.resources.push(id);
+      if (id === 1058) r.exif = parseTIFF(u8, d, d + size);
+      else if (id === 1060) r.xmp = new TextDecoder('utf-8', { fatal: false }).decode(u8.subarray(d, d + size));
+      else if (id === 1039) r.icc = parseICC(u8.subarray(d, d + size));
+      else if ((id === 1036 || id === 1033) && size > 28) r.thumbnail = { offset: d + 28, length: size - 28 };
+      p = d + size + (size & 1);
+    }
+    if (resEnd + 8 <= u8.length) { const big = r.version === 2; const lm = big ? 0 : dv.getUint32(resEnd); if (!big && lm >= 8 && resEnd + 12 <= u8.length) { const n = dv.getInt16(resEnd + 8); r.layers = Math.abs(n); } }
+    return r;
+  }
+  /* ---------- SVG (text) ---------- */
+  function parseSVG(u8) {
+    const t = new TextDecoder('utf-8', { fatal: false }).decode(u8.subarray(0, Math.min(u8.length, 8e6)));
+    const r = { text: t, script: /<script[\s>]/i.test(t), handlers: (t.match(/\son[a-z]+\s*=/gi) || []).length, external: (t.match(/(?:xlink:)?href\s*=\s*["'](?:https?:|\/\/|data:text\/html|javascript:)/gi) || []).length,
+      foreign: /<foreignObject/i.test(t), embeddedImages: (t.match(/href\s*=\s*["']data:image\//gi) || []).length, width: null, height: null, viewBox: null };
+    const m = /<svg[^>]*>/i.exec(t);
+    if (m) { const a = m[0]; const W = /\swidth\s*=\s*["']?([\d.]+)/.exec(a), H = /\sheight\s*=\s*["']?([\d.]+)/.exec(a), V = /viewBox\s*=\s*["']([^"']+)/.exec(a); r.width = W ? +W[1] : null; r.height = H ? +H[1] : null; r.viewBox = V ? V[1] : null; }
+    const x = /<x:xmpmeta[\s\S]*?<\/x:xmpmeta>/.exec(t) || /<metadata[\s\S]*?<\/metadata>/i.exec(t);
+    r.metadata = x ? x[0].slice(0, 20000) : null;
+    return r;
+  }
   /* ---------- magic / type sniffing ---------- */
-  function sniff(u8) {
-    const a = FX.ascii(u8, 0, 12);
-    if (u8[0] === 0xff && u8[1] === 0xd8) return 'JPEG';
+  const RAW_EXT = { cr2: 'Canon CR2', crw: 'Canon CRW', nef: 'Nikon NEF', nrw: 'Nikon NRW', arw: 'Sony ARW', srf: 'Sony SRF', sr2: 'Sony SR2', dng: 'Adobe DNG', pef: 'Pentax PEF', srw: 'Samsung SRW',
+    erf: 'Epson ERF', '3fr': 'Hasselblad 3FR', fff: 'Hasselblad FFF', kdc: 'Kodak KDC', dcr: 'Kodak DCR', mos: 'Leaf MOS', iiq: 'Phase One IIQ', rwl: 'Leica RWL', mef: 'Mamiya MEF', raw: 'RAW' };
+  /** Identify the real container format from magic bytes (extension only breaks ties for signature-less formats). */
+  function sniff(u8, name) {
+    const a = FX.ascii(u8, 0, 16), ext = ((name || '').split('.').pop() || '').toLowerCase();
+    if (u8[0] === 0xff && u8[1] === 0xd8 && u8[2] === 0xff) return 'JPEG';
     if (u8[0] === 0x89 && a.slice(1, 4) === 'PNG') return 'PNG';
-    if (a.startsWith('GIF8')) return 'GIF';
+    if (a.startsWith('GIF87a') || a.startsWith('GIF89a')) return 'GIF';
     if (a.startsWith('RIFF') && a.slice(8, 12) === 'WEBP') return 'WEBP';
-    if (a.startsWith('BM')) return 'BMP';
-    if ((a.startsWith('II') && u8[2] === 42) || (a.startsWith('MM') && u8[3] === 42)) return 'TIFF';
-    if (a.slice(4, 8) === 'ftyp') { const brand = FX.ascii(u8, 8, 4); return /avif|avis/.test(brand) ? 'AVIF' : /hei|mif1|msf1/.test(brand) ? 'HEIC' : 'ISOBMFF'; }
+    if (a.startsWith('BM') && u8.length > 26) return 'BMP';
+    if (a.startsWith('IIRO') || a.startsWith('IIRS') || a.startsWith('MMOR')) return 'ORF';
+    if (a.startsWith('IIU\0')) return 'RW2';
+    if ((a.startsWith('II') && u8[2] === 42 && u8[3] === 0) || (a.startsWith('MM') && u8[2] === 0 && u8[3] === 42)) return 'TIFF';
+    if ((a.startsWith('II') && u8[2] === 43) || (a.startsWith('MM') && u8[3] === 43)) return 'TIFF';
+    if (a.startsWith('FUJIFILMCCD-RAW')) return 'RAF';
+    if (a.slice(4, 8) === 'ftyp') {
+      const brands = FX.ascii(u8, 8, Math.min(64, Math.max(0, (u8[0] << 24 | u8[1] << 16 | u8[2] << 8 | u8[3]) - 8)));
+      if (/^crx /.test(brands)) return 'CR3';
+      if (/avif|avis/.test(brands)) return 'AVIF';
+      if (/hei[cmsx]|hev[cmsx]|mif1|msf1|heif/.test(brands)) return 'HEIC';
+      if (/jxl /.test(brands)) return 'JXL';
+      return 'ISOBMFF';
+    }
+    if (u8[0] === 0xff && u8[1] === 0x0a) return 'JXL';
+    if (a.startsWith('\0\0\0\x0cJXL \r\n\x87\n')) return 'JXL';
+    if (a.startsWith('\0\0\0\x0cjP  \r\n\x87\n') || (u8[0] === 0xff && u8[1] === 0x4f && u8[2] === 0xff && u8[3] === 0x51)) return 'JP2';
+    if (a.startsWith('8BPS')) return 'PSD';
+    if (a.startsWith('qoif')) return 'QOI';
+    if (a.startsWith('DDS ')) return 'DDS';
+    if (a.startsWith('#?RADIANCE') || a.startsWith('#?RGBE')) return 'HDR';
+    if (u8[0] === 0x76 && u8[1] === 0x2f && u8[2] === 0x31 && u8[3] === 0x01) return 'EXR';
+    if (/^P[1-7]\s/.test(a) || /^P[Ff]\s/.test(a)) return 'PNM';
+    if (u8[0] === 0 && u8[1] === 0 && (u8[2] === 1 || u8[2] === 2) && u8[3] === 0 && u8[4] + u8[5] > 0 && u8.length > 22) { const n = u8[4] | (u8[5] << 8); if (n < 256 && 6 + n * 16 <= u8.length) return u8[2] === 1 ? 'ICO' : 'CUR'; }
+    if (a.startsWith('FOVb')) return 'X3F';
+    if (a.startsWith('\0MRM')) return 'MRW';
+    if (u8[0] === 10 && u8[1] <= 5 && u8[2] <= 1 && [1, 2, 4, 8].includes(u8[3]) && (ext === 'pcx' || ext === 'pcc' || ext === 'dcx' || u8[2] === 1)) return 'PCX';
+    // text-based: SVG
+    const head = new TextDecoder('utf-8', { fatal: false }).decode(u8.subarray(0, Math.min(u8.length, 4096))).replace(/^\uFEFF/, '').trimStart();
+    if (/^(<\?xml[^>]*>\s*)?(<!--[\s\S]*?-->\s*)*(<!DOCTYPE svg[^>]*>\s*)?<svg[\s>]/i.test(head) || (/^<\?xml/.test(head) && /<svg[\s>]/i.test(head))) return 'SVG';
+    // TGA has no signature: v2 footer, or extension plus a plausible header
+    if (u8.length > 44 && FX.ascii(u8, u8.length - 18, 16) === 'TRUEVISION-XFILE') return 'TGA';
+    if (/^(tga|icb|vda|vst|tpic)$/.test(ext) && [1, 2, 3, 9, 10, 11].includes(u8[2]) && [8, 15, 16, 24, 32].includes(u8[16])) return 'TGA';
+    if (a.startsWith('<?xml') || a.startsWith('<svg')) return 'SVG';
     return 'UNKNOWN';
   }
   function sniffBlob(u8, off) {
@@ -406,6 +478,9 @@
     if (a.startsWith('7z\xBC\xAF')) return '7-Zip archive';
     if (a.startsWith('%PDF')) return 'PDF document';
     if (u8[off] === 0x1f && u8[off + 1] === 0x8b) return 'GZIP data';
+    if (FX.ascii(u8, off + 4, 4) === 'ftyp') return 'MP4/MOV video';
+    if (a.startsWith('8BPS')) return 'PSD image';
+    if (a.startsWith('RIFF')) return 'RIFF data (WebP/AVI/WAV)';
     if (a.startsWith('MZ')) return 'Windows executable';
     if (a.startsWith('\x7fELF')) return 'ELF executable';
     let printable = 0; const n = Math.min(64, u8.length - off);
@@ -415,20 +490,25 @@
 
   /* ---------- content indicator scan ---------- */
   const INDICATORS = [
-    ['edit', 'Adobe Photoshop', /Adobe Photoshop|Photoshop \d/i], ['edit', 'Adobe Lightroom', /Lightroom/i], ['edit', 'GIMP', /\bGIMP\b/i],
-    ['edit', 'Paint.NET', /paint\.net/i], ['edit', 'Affinity Photo', /Affinity/i], ['edit', 'Pixelmator', /Pixelmator/i], ['edit', 'Snapseed', /Snapseed/i],
-    ['edit', 'PicsArt', /picsart/i], ['edit', 'Canva', /\bCanva\b/i], ['edit', 'Capture One', /Capture One/i], ['edit', 'darktable', /darktable/i],
-    ['edit', 'FaceApp / Facetune', /FaceApp|Facetune/i], ['edit', 'ImageMagick', /ImageMagick/i], ['edit', 'Adobe Fireworks', /Fireworks/i],
-    ['edit', 'FFmpeg (Lavf)', /Lavf\d/], ['edit', 'Adobe XMP edit history', /stEvt:action|xmpMM:History/i],
-    ['ai', 'Stable Diffusion parameters', /Steps: \d+, Sampler:|negative prompt:/i], ['ai', 'Stable Diffusion', /Stable[ -]?Diffusion/i], ['ai', 'ComfyUI workflow', /ComfyUI|"class_type"/i],
-    ['ai', 'Midjourney', /Midjourney/i], ['ai', 'DALL·E / OpenAI', /DALL[·.\- ]?E|OpenAI/i], ['ai', 'Adobe Firefly', /Firefly/i], ['ai', 'NovelAI', /NovelAI/i],
+    ['edit', 'Adobe Photoshop', /Adobe Photoshop|Photoshop (?:CC|CS\d|\d)/i], ['edit', 'Adobe Lightroom', /Lightroom/i], ['edit', 'GIMP', /\bGIMP\b/],
+    ['edit', 'Paint.NET', /paint\.net/i], ['edit', 'Affinity Photo', /Affinity (?:Photo|Designer)/i], ['edit', 'Pixelmator', /Pixelmator/i], ['edit', 'Snapseed', /Snapseed/i],
+    ['edit', 'PicsArt', /picsart/i], ['edit', 'Canva', /\bCanva\b/], ['edit', 'Capture One', /Capture One/i], ['edit', 'darktable', /darktable/i],
+    ['edit', 'FaceApp / Facetune', /FaceApp|Facetune/i], ['edit', 'ImageMagick', /ImageMagick/i], ['edit', 'Adobe Fireworks', /Adobe Fireworks/i], ['edit', 'Krita', /\bKrita\b/],
+    ['edit', 'Inkscape', /Inkscape/i], ['edit', 'FFmpeg (Lavf)', /Lavf\d/], ['edit', 'Adobe XMP edit history', /stEvt:action|xmpMM:History/i],
+    ['ai', 'Stable Diffusion parameters', /Steps: \d+, Sampler:|Negative prompt:/i], ['ai', 'Stable Diffusion', /Stable[ -]?Diffusion|\bSDXL\b/i], ['ai', 'ComfyUI workflow', /ComfyUI|"class_type"\s*:/],
+    ['ai', 'Midjourney', /Midjourney/i], ['ai', 'DALL·E / OpenAI', /DALL[·.\- ]?E\b|\bOpenAI\b|ChatGPT/], ['ai', 'Adobe Firefly', /Adobe Firefly|Firefly (?:Image|\d)/i], ['ai', 'NovelAI', /NovelAI/i],
     ['ai', 'IPTC "AI generated" source type', /trainedAlgorithmicMedia|compositeSynthetic|algorithmicMedia|compositeWithTrainedAlgorithmicMedia/],
-    ['ai', 'Leonardo.Ai / DreamStudio', /Leonardo\.Ai|DreamStudio/i], ['ai', 'Google Imagen / Gemini', /Imagen|Made with Google AI|SynthID/i],
-    ['provenance', 'C2PA / Content Credentials manifest', /c2pa|Content Credentials|contentauth|jumbf/i],
+    ['ai', 'Leonardo.Ai / DreamStudio', /Leonardo\.Ai|DreamStudio/i], ['ai', 'Google Imagen / Gemini', /Google Imagen|\bImagen [1-9]\b|Made with Google AI|SynthID|Gemini (?:Image|\d)/],
+    ['ai', 'Flux / Ideogram / Runway', /\bFLUX\.1\b|Ideogram|RunwayML|Runway Gen/i],
+    ['provenance', 'C2PA / Content Credentials manifest', /c2pa|Content Credentials|contentauth/i],
   ];
-  function scanIndicators(u8) {
-    if (u8.length > 120 * 1024 * 1024) return [];
-    const s = new TextDecoder('latin1').decode(u8);
+  /** Scan only metadata (segments, chunks, comments, XMP) – never pixel data, where any short pattern occurs by chance. */
+  function scanIndicators(u8, ranges, extra) {
+    let s = '';
+    const dec = new TextDecoder('latin1');
+    if (ranges) for (const [a, b] of ranges) { s += dec.decode(u8.subarray(a, Math.min(b, a + 4e6))) + '\n'; if (s.length > 2e7) break; }
+    else s = dec.decode(u8.subarray(0, Math.min(u8.length, 2e6))) + (u8.length > 2e6 ? dec.decode(u8.subarray(Math.max(2e6, u8.length - 262144))) : '');
+    if (extra) s += '\n' + extra;
     const out = [];
     for (const [kind, label, re] of INDICATORS) {
       const m = re.exec(s);
@@ -469,15 +549,20 @@
   /* ---------- top-level ---------- */
   FX.parseFile = async function (buffer, file) {
     const u8 = new Uint8Array(buffer);
-    const format = sniff(u8);
+    const format = sniff(u8, file ? file.name : '');
     const info = { format, size: u8.length, name: file ? file.name : '', declaredType: file ? file.type : '', jpeg: null, png: null, gif: null, webp: null, exif: null, xmp: null,
       icc: null, trailing: null, warnings: [], indicators: [], qualityInfo: null, structure: [] };
     const ext = ((info.name.split('.').pop() || '') + '').toLowerCase();
-    const extMap = { jpg: 'JPEG', jpeg: 'JPEG', jpe: 'JPEG', jfif: 'JPEG', png: 'PNG', gif: 'GIF', webp: 'WEBP', bmp: 'BMP', tif: 'TIFF', tiff: 'TIFF', heic: 'HEIC', heif: 'HEIC', avif: 'AVIF' };
-    if (info.name && extMap[ext] && extMap[ext] !== format && !(format === 'ISOBMFF'))
+    const extMap = { jpg: 'JPEG', jpeg: 'JPEG', jpe: 'JPEG', jfif: 'JPEG', jif: 'JPEG', pjpeg: 'JPEG', pjp: 'JPEG', png: 'PNG', apng: 'PNG', gif: 'GIF', webp: 'WEBP', bmp: 'BMP', dib: 'BMP', tif: 'TIFF', tiff: 'TIFF',
+      heic: 'HEIC', heif: 'HEIC', hif: 'HEIC', avif: 'AVIF', jxl: 'JXL', jp2: 'JP2', j2k: 'JP2', jpf: 'JP2', jpx: 'JP2', j2c: 'JP2', psd: 'PSD', psb: 'PSD', tga: 'TGA', qoi: 'QOI', dds: 'DDS', hdr: 'HDR', exr: 'EXR',
+      pbm: 'PNM', pgm: 'PNM', ppm: 'PNM', pnm: 'PNM', pam: 'PNM', pfm: 'PNM', pcx: 'PCX', ico: 'ICO', cur: 'CUR', svg: 'SVG', orf: 'ORF', rw2: 'RW2', raf: 'RAF', cr3: 'CR3', x3f: 'X3F', mrw: 'MRW' };
+    for (const k in RAW_EXT) extMap[k] = 'TIFF';
+    if (RAW_EXT[ext] && (format === 'TIFF')) info.raw = RAW_EXT[ext];
+    if (['ORF', 'RW2', 'RAF', 'CR3', 'X3F', 'MRW'].includes(format)) info.raw = { ORF: 'Olympus ORF', RW2: 'Panasonic RW2', RAF: 'Fujifilm RAF', CR3: 'Canon CR3', X3F: 'Sigma X3F', MRW: 'Minolta MRW' }[format];
+    if (info.name && extMap[ext] && extMap[ext] !== format && !(format === 'ISOBMFF') && !(ext === 'raw' && info.raw))
       info.warnings.push(`File extension ".${ext}" does not match the real format (${format}) – the file was renamed or converted`);
     if (file && file.type) {
-      const mimeFmt = { 'image/jpeg': 'JPEG', 'image/png': 'PNG', 'image/gif': 'GIF', 'image/webp': 'WEBP', 'image/bmp': 'BMP', 'image/tiff': 'TIFF', 'image/avif': 'AVIF', 'image/heic': 'HEIC' }[file.type];
+      const mimeFmt = { 'image/jpeg': 'JPEG', 'image/png': 'PNG', 'image/apng': 'PNG', 'image/gif': 'GIF', 'image/webp': 'WEBP', 'image/bmp': 'BMP', 'image/tiff': 'TIFF', 'image/avif': 'AVIF', 'image/heic': 'HEIC', 'image/heif': 'HEIC', 'image/jxl': 'JXL', 'image/jp2': 'JP2', 'image/svg+xml': 'SVG', 'image/vnd.adobe.photoshop': 'PSD', 'image/x-icon': 'ICO', 'image/vnd.microsoft.icon': 'ICO' }[file.type];
       if (mimeFmt && mimeFmt !== format && format !== 'ISOBMFF') info.warnings.push(`Declared MIME type ${file.type} does not match file signature (${format})`);
     }
     try {
@@ -502,14 +587,44 @@
         const gf = (info.gif = parseGIF(u8)); info.trailing = gf.trailing; info.warnings.push(...gf.warnings);
       } else if (format === 'WEBP') {
         const w = (info.webp = parseWebP(u8)); info.exif = w.exif; info.xmp = w.xmp; info.trailing = w.trailing; info.warnings.push(...w.warnings);
-      } else if (format === 'TIFF') {
+      } else if (format === 'TIFF' || format === 'ORF' || format === 'RW2') {
         info.exif = parseTIFF(u8, 0);
-      } else if (format === 'HEIC' || format === 'AVIF' || format === 'ISOBMFF') {
-        const s = new TextDecoder('latin1').decode(u8.subarray(0, Math.min(u8.length, 4e6)));
-        const i = s.indexOf('Exif\0\0');
+        if (info.exif) {
+          const x = info.exif.sections.IFD0 && info.exif.sections.IFD0.find((t) => t.name === 'XMP');
+          if (x && x.value instanceof Uint8Array) info.xmp = new TextDecoder('utf-8', { fatal: false }).decode(x.value);
+          if (!info.raw && /^(Canon|NIKON|SONY|OLYMPUS|PENTAX|FUJIFILM|Panasonic|LEICA|Hasselblad|Phase One)/i.test(info.exif.flat.Make || '') && info.exif.sections.IFD0 && info.exif.sections.IFD0.some((t) => t.name === 'DNGVersion' || t.tag === 0x014a)) info.raw = 'Camera RAW (' + info.exif.flat.Make + ')';
+          if (info.exif.sections.IFD0 && info.exif.sections.IFD0.some((t) => t.name === 'DNGVersion')) info.raw = 'Adobe DNG';
+        }
+      } else if (format === 'HEIC' || format === 'AVIF' || format === 'ISOBMFF' || format === 'CR3' || format === 'JXL' || format === 'JP2') {
+        const s = new TextDecoder('latin1').decode(u8.subarray(0, Math.min(u8.length, 8e6)));
+        let i = s.indexOf('Exif\0\0');
         if (i >= 0) info.exif = parseTIFF(u8, i + 6);
+        if (!info.exif && (i = s.indexOf('CMT1')) >= 0) info.exif = parseTIFF(u8, i + 4); // Canon CR3: IFD0 box
+        if (!info.exif && format === 'JXL' && (i = s.indexOf('Exif')) >= 0) info.exif = parseTIFF(u8, i + 8) || parseTIFF(u8, i + 4);
+        if (format === 'CR3' && info.exif) { const j = s.indexOf('CMT2'); if (j >= 0) { const e2 = parseTIFF(u8, j + 4); if (e2) { Object.assign(info.exif.flat, e2.flat); info.exif.sections.Exif = (e2.sections.IFD0 || []); info.exif.tagCount += e2.tagCount; } } }
         const xi = s.indexOf('<x:xmpmeta');
         if (xi >= 0) { const xe = s.indexOf('</x:xmpmeta>', xi); info.xmp = s.slice(xi, xe > 0 ? xe + 12 : xi + 20000); }
+        if (format === 'JXL') info.jxlLossless = false;
+      } else if (format === 'PSD') {
+        const ps = (info.psd = parsePSD(u8)); info.exif = ps.exif; info.xmp = ps.xmp; info.icc = ps.icc; info.warnings.push(...ps.warnings);
+      } else if (format === 'SVG') {
+        const sv = (info.svg = parseSVG(u8)); info.xmp = sv.metadata && /xmpmeta/.test(sv.metadata) ? sv.metadata : null;
+      } else if (format === 'RAF') {
+        const dv = new DataView(u8.buffer, u8.byteOffset, u8.byteLength);
+        if (u8.length > 92) { const jo = dv.getUint32(84), jl = dv.getUint32(88); if (jo + jl <= u8.length && u8[jo] === 0xff && u8[jo + 1] === 0xd8) { const inner = parseJPEG(u8.subarray(jo, jo + jl)); info.exif = inner.exif; info.rafPreview = { offset: jo, length: jl }; } }
+        info.camera = FX.ascii(u8, 28, 32).replace(/\0.*$/, '');
+      } else if (format === 'ICO' || format === 'CUR') {
+        const n = u8[4] | (u8[5] << 8); info.ico = { entries: n, sizes: [] };
+        for (let k = 0; k < n && 6 + k * 16 + 16 <= u8.length; k++) info.ico.sizes.push(`${u8[6 + k * 16] || 256}×${u8[7 + k * 16] || 256}`);
+      } else if (format === 'TGA') {
+        const idLen = u8[0]; info.tga = { type: u8[2], bpp: u8[16], id: idLen ? FX.ascii(u8, 18, idLen) : '' };
+        if (u8.length > 44 && FX.ascii(u8, u8.length - 18, 16) === 'TRUEVISION-XFILE') { const dv = new DataView(u8.buffer, u8.byteOffset, u8.byteLength), eo = dv.getUint32(u8.length - 26, true); if (eo && eo + 495 <= u8.length) { info.tga.author = FX.ascii(u8, eo + 2, 41).replace(/\0.*$/, ''); info.tga.comment = FX.ascii(u8, eo + 43, 324).replace(/\0+/g, ' ').trim(); info.tga.software = FX.ascii(u8, eo + 426, 41).replace(/\0.*$/, ''); } }
+      } else if (format === 'PNM') {
+        const hd = FX.ascii(u8, 0, Math.min(u8.length, 2048)); info.pnm = { comments: (hd.match(/#[^\n]*/g) || []).map((c) => c.slice(1).trim()) };
+      } else if (format === 'HDR') {
+        const hd = FX.ascii(u8, 0, Math.min(u8.length, 4096)); info.hdrHeader = hd.slice(0, hd.indexOf('\n\n') > 0 ? hd.indexOf('\n\n') : 600);
+      } else if (format === 'EXR') {
+        const hd = FX.ascii(u8, 0, Math.min(u8.length, 65536)); info.exrAttrs = (hd.match(/[a-zA-Z]{3,}\0[a-z0-9]{2,}\0/g) || []).slice(0, 40).map((m) => m.split('\0')[0]);
       }
     } catch (err) {
       info.warnings.push('Parser error: ' + err.message);
@@ -518,7 +633,16 @@
       info.trailing.kind = sniffBlob(u8, info.trailing.offset);
       info.trailing.preview = FX.hexdump(u8, info.trailing.offset, 64);
     }
-    info.indicators = scanIndicators(u8);
+    const ranges = (info.jpeg && info.jpeg.metaRanges) || (info.png && info.png.metaRanges) || (info.webp && info.webp.metaRanges) || (info.psd && info.psd.metaRanges) || null;
+    const extraText = [info.xmp || '', info.exif ? Object.values(info.exif.flat).join('\n') : '', info.png ? info.png.text.map((t) => t.keyword + ': ' + t.text).join('\n') : '', info.gif ? info.gif.comments.join('\n') + info.gif.apps.join('\n') : '', info.svg ? info.svg.text.slice(0, 2e6) : '', info.tga ? [info.tga.id, info.tga.software, info.tga.comment].join('\n') : '', info.pnm ? info.pnm.comments.join('\n') : ''].join('\n');
+    info.indicators = scanIndicators(u8, ranges || (info.gif || info.svg || info.tga || info.pnm ? [] : null), extraText);
+    // phone cameras legitimately append secondary images / videos after the primary JPEG
+    if (info.trailing && info.trailing.length) {
+      const x = info.xmp || '';
+      if (info.trailing.kind === 'JPEG image' && (info.jpeg && info.jpeg.mpf || /hdrgm:|GainMap|Container:Directory|GDepth|GImage/.test(x))) info.trailing.benign = 'Secondary image of a multi-picture JPEG (MPF / HDR gain map / depth map), written by the camera';
+      else if (info.trailing.kind === 'MP4/MOV video' && /MicroVideo|MotionPhoto|Container:Directory/.test(x)) info.trailing.benign = 'Embedded Motion Photo video, written by the camera app';
+      else if (/MotionPhoto_Data|SEFH/.test(FX.ascii(u8, Math.max(info.trailing.offset, u8.length - 4096), 4096))) info.trailing.benign = 'Samsung Motion Photo / SEF trailer, written by the camera app';
+    }
     if (info.xmp && /<rdf:|<x:xmpmeta/.test(info.xmp)) {
       const get = (re) => { const m = re.exec(info.xmp); return m ? m[1] : null; };
       info.xmpSummary = {
@@ -530,7 +654,19 @@
     }
     return info;
   };
+  /** true when the stored pixels went through lossy compression (pixel LSBs carry no hidden data). */
+  FX.isLossy = (info) => {
+    const f = info.format;
+    if (f === 'JPEG' || f === 'HEIC' || f === 'AVIF' || f === 'JP2') return true;
+    if (f === 'WEBP') return !(info.webp && info.webp.lossless);
+    if (f === 'JXL') return !info.jxlLossless;
+    if (f === 'DDS') return !!(info.decode && /DXT|BC/.test(info.decode.codec || ''));
+    if (info.decode && /JPEG/.test(info.decode.codec || '')) return true;
+    return false;
+  };
   FX.parseTIFF = parseTIFF;
+  FX.parseJPEG = parseJPEG;
+  FX.sniff = sniff;
   FX.estimateQuality = estimateQuality;
   FX.ijgTable = ijgTable;
   FX.STD_LUMA = STD_LUMA;
